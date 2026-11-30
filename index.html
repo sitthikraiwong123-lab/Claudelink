@@ -2843,6 +2843,17 @@ function gasDiagnosticFields(d){
     lastOwnerWrite:safe(d&&d.lastOwnerWrite),
     recoveredFromBackup:d&&typeof d.recoveredFromBackup==='boolean'?d.recoveredFromBackup:null};
 }
+
+function gasOutcomeFor(d,writeId){
+  const s=d&&d.writeStatus;
+  return writeId&&d&&d.ok===true&&d.ownerProtocol===GAS_PROTOCOL&&d.writeStatusVersion===1&&s&&s.writeId===writeId&&
+    ['committed','rejected','unconfirmed'].includes(s.status)?s:null;
+}
+function gasWriteVerified(d,writeId){
+  if(!d||d.ok!==true||d.ownerProtocol!==GAS_PROTOCOL||d.recoveredFromBackup===true||!Array.isArray(d.employees))return false;
+  const s=gasOutcomeFor(d,writeId);
+  return s?s.status==='committed':d.lastOwnerWrite===writeId;
+}
 async function gasReadOnlyDiagnostics(){
   const button=document.getElementById('btnGasReadOnlyDiagnostics');
   const output=document.getElementById('gasReadOnlyDiagnosticsReport');
@@ -2852,10 +2863,15 @@ async function gasReadOnlyDiagnostics(){
     postResult:'Not readable with no-cors', matchesAttempt:null};
   button.disabled=true; output.hidden=false; output.value='Reading cloud status...';
   try{
-    const d=await jsonpSync({action:'syncpull',t:Date.now()});
+    const d=await jsonpSync({action:'syncpull',t:Date.now(),...(attempt?{verifyWriteId:attempt.writeId}:{})});
     report.cloud=gasDiagnosticFields(d);
-    if(attempt&&report.cloud.ok===true&&report.cloud.lastOwnerWrite!==null)
+    report.writeStatusVersion=d&&d.writeStatusVersion===1?1:null;
+    const outcome=gasOutcomeFor(d,attempt&&attempt.writeId);
+    report.requestOutcome=outcome?{status:outcome.status,code:outcome.code}:null;
+    if(attempt&&report.cloud.ok===true){
       report.matchesAttempt=report.cloud.lastOwnerWrite===attempt.writeId;
+      report.requestConfirmed=gasWriteVerified(d,attempt.writeId);
+    }
   }catch(e){
     report.cloud={ok:null,code:gasDiagnosticFields(e).code||'READ_REQUEST_FAILED'};
   }finally{
@@ -2873,17 +2889,20 @@ async function gsSyncPush(silent,replace){
     const writeId=uid();gasDiagnosticLastAttempt={writeId,reply:null};await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
     // Web App may expose the previous read immediately after a no-cors POST.
     // Retry ONLY read-only confirmation for this writeId; never send another push.
-    let d=null, lastVerifyError=null;
+    let d=null, outcome=null;
     for(let attempt=0;attempt<5;attempt++){
       if(attempt)await new Promise(resolve=>setTimeout(resolve,600*attempt));
       try{
         d=await jsonpSync({action:'syncpull',t:Date.now(),verifyWriteId:writeId},{timeoutMs:30000});
-        if(d&&d.ok&&d.ownerProtocol===GAS_PROTOCOL&&d.lastOwnerWrite===writeId)break;
-      }catch(err){lastVerifyError=err;}
+        outcome=gasOutcomeFor(d,writeId);
+        if(gasWriteVerified(d,writeId)||outcome&&outcome.status==='rejected')break;
+      }catch(_){ /* Do not send another write. */ }
     }
     gasDiagnosticLastAttempt.reply=gasDiagnosticFields(d);
-    if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId){
-      throw Error('ยังยืนยันการบันทึกไม่ได้: ระบบยังไม่พบ writeId ล่าสุดบนคลาวด์ กรุณาตรวจ Apps Script ก่อนส่งซ้ำ'+(lastVerifyError?' ('+lastVerifyError.message+')':''));
+    if(!gasWriteVerified(d,writeId)){
+      const rejected=outcome&&outcome.status==='rejected';
+      const label=rejected?'คลาวด์ปฏิเสธคำขอ':'ยังยืนยันการบันทึกไม่ได้';
+      throw Error(label+' ['+writeId+']'+(outcome&&outcome.code?' · '+outcome.code:'')+' · ตรวจ Sync (อ่านอย่างเดียว) ก่อนส่งซ้ำ');
     }
     let pending=0;
     for(const r of await rcptAll()){
