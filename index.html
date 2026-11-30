@@ -754,8 +754,8 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="row"><div><label>รหัสซิงค์ (SYNC_SECRET) — บันทึกเฉพาะอุปกรณ์นี้</label><input id="pSyncToken" type="password" autocomplete="off" placeholder="กรอกค่าเดียวกับ Script Property: SYNC_SECRET"></div></div>
     <div class="row"><div>
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">🔄 ซิงค์ตอนนี้ (ดึง + ส่ง)</button>
-      <button class="btn btn-out btn-sm" id="btnGasDupReview" type="button" onclick="gasShowDuplicateReview()">ตรวจรายการอ้างอิงซ้ำ (ไม่ Push)</button>
-      <textarea id="gasDupReviewResult" rows="8" readonly hidden aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
+<button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
+<textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
       <button class="btn btn-out btn-sm" id="btnTL074Reset" type="button">♻️ ดึง TL074 ที่ซ่อมแล้ว (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
@@ -1868,7 +1868,25 @@ let _emDraft=null;
 async function renderEmStrip(){
   const strip=$('emRcptStrip');strip.innerHTML='';
   const draft=_emDraft, m=cur, code=gasCode(profile.code);
-  for(const rid of draft.receiptIds){const r=await gasReceiptFor(code,m,draft,rid);if(_emDraft!==draft||cur!==m)return;if(!r){const msg=document.createElement('div');msg.textContent='ใบเสร็จรอตรวจ / ยังไม่ดาวน์โหลด';strip.appendChild(msg);continue;}
+  for(const rid of draft.receiptIds){const r=await gasReceiptFor(code,m,draft,rid);if(_emDraft!==draft||cur!==m)return;if(!r){
+      const retry=document.createElement('button');retry.type='button';retry.className='btn btn-out btn-sm';
+      retry.textContent='ดึงไฟล์แนบที่ยังไม่เปิดได้';
+      retry.onclick=async()=>{
+        if(retry.disabled||_emDraft!==draft||cur!==m||gasCode(profile.code)!==code)return;
+        if(gasPullBusy||_syncBusy||gasRepairBusy){toast('กำลังซิงค์ กรุณารอให้เสร็จก่อน');return;}
+        const emp=employees.find(e=>gasOwner(e)===code&&e.months&&e.months[m.id]);
+        if(!emp||!gsReady()){retry.textContent='ดึงไม่ได้: ยังไม่พร้อมเชื่อมคลาวด์';return;}
+        retry.disabled=true;retry.textContent='กำลังตรวจไฟล์แนบ…';
+        try{
+          const result=await gasDownloadReceipts(emp,m,draft.id,rid);
+          if(_emDraft!==draft||cur!==m||gasCode(profile.code)!==code)return;
+          if(result.loaded||result.ready){await renderEmStrip();return;}
+          retry.textContent='ยังเปิดไม่ได้ · '+(result.failed[0]||'ไม่พบไฟล์ที่ยืนยันได้');
+        }catch(_){retry.textContent='อ่านไฟล์ไม่สำเร็จ · ลองอีกครั้ง';}
+        finally{retry.disabled=false;}
+      };
+      strip.appendChild(retry);continue;
+    }
     const isPdf=(r.mime==='application/pdf');const t=document.createElement('div');t.className='rcpt-thumb';
     if(isPdf){t.innerHTML=`<button class="rx" title="ลบ">✕</button><div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#f1f3f5;font-size:12px;font-weight:800;color:#d81f2a">📄 PDF</div>`;}
     else{const url=makeUrl(r.blob);t.innerHTML=`<button class="rx" title="ลบ">✕</button><img src="${url}">`;t.querySelector('img').addEventListener('click',()=>openZoom(url));}
@@ -2618,7 +2636,7 @@ function ownershipScan(list, includeCandidates, detail){
       if(other===code)return;
       var pair=[code,other].sort(),issueKey=JSON.stringify([type,id,pair]);
       if(keys[issueKey])return;keys[issueKey]=true;
-      issues.push({type:type,codes:pair,month:month||bucket[other]||'',...(detail?{reference:type==='receipt-match'?null:String(id),locations:[{code:other,month:bucket[other]},{code:code,month:month||''}]}:{})});
+      issues.push({type:type,codes:pair,month:month||bucket[other]||'',...(detail?{key:issueKey,reference:type==='receipt-match'?null:String(id)}:{})});
     });
     bucket[code]=month||'';
   }
@@ -2643,6 +2661,20 @@ function ownershipScan(list, includeCandidates, detail){
   });
   return issues;
 }
+function gasReviewRefs(list){
+  const active=new Set(ownershipScan(list.map(e=>({...e,months:Object.fromEntries(Object.entries(e.months||{}).map(([k,m])=>[k,m&&{...m,entries:(m.entries||[]).filter(r=>r&&!(Number(r.deletedAt)>0))}]))})),true,true).map(x=>x.key));
+  return ownershipScan(list,true,true).map(x=>({...x,kind:x.type==='month-id'?'ID เดือนซ้ำ':x.type==='employee-id'?'ID โปรไฟล์ซ้ำ':x.type==='receipt-match'?'รายละเอียดบิลตรงกัน ต้องตรวจเพิ่ม':active.has(x.key)?'อ้างอิงซ้ำในรายการที่ยังใช้งาน':'อ้างอิงซ้ำที่เกี่ยวข้องกับรายการที่ลบแล้ว'}));
+}
+function gasNewOwnershipIssues(previous,next){
+  const keys=new Set(ownershipScan(previous,true,true).map(x=>x.key));
+  return ownershipScan(next,true,true).filter(x=>!keys.has(x.key));
+}
+function gasShowDuplicateReview(exact){
+  const rows=gasReviewRefs(exact||employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e))));
+  const out=$('gasDupReviewResult');out.hidden=false;
+  out.value='ตรวจข้อมูลในเครื่อง · ไม่ Push · ไม่แก้ข้อมูล\n'+(rows.map(r=>r.kind+' | '+r.type+' | '+r.codes.join(' ↔ ')+' | '+r.month+(r.reference?' | '+r.reference:'')).join('\n')||'ไม่พบรายการอ้างอิงซ้ำ');
+}
+
 function gasCode(v){return String(v||'').trim().toUpperCase();}
 function gasInactive(v){return /^(?:TL000)$/.test(gasCode(v).replace(/^SAP\s*/,'').replace(/\s+/g,''));}
 function gasReceiptRefs(list,id){
@@ -2699,11 +2731,12 @@ async function gasReceiptFor(code,m,r,id){
   if(!gasMatchRef(employees.filter(e=>!gasInactive(gasOwner(e))),q))return null;
   const cached=await kvGet(gasCacheKey(q));return cached&&cached.blob?cached:null;
 }
-async function gasDownloadReceipts(emp,m){
+async function gasDownloadReceipts(emp,m,onlyEntry,onlyReceipt){
   let loaded=0,waiting=0,ready=0, failed=[];
   if(!emp||!m||gasInactive(gasOwner(emp)))return {loaded,waiting,ready,failed};
   const code=gasOwner(emp);
   for(const row of activeEntries(m.entries))for(const id of new Set(row.receiptIds||[])){
+    if((onlyEntry&&row.id!==onlyEntry)||(onlyReceipt&&id!==onlyReceipt))continue;
     const q=gasQuery(code,m.id,row.id,id);
     if(!gasMatchRef(employees.filter(e=>!gasInactive(gasOwner(e))),q)){waiting++;failed.push(String(row.refInv||row.date||'?')+' (อ้างอิงซ้ำ)');continue;}
     try{
@@ -2754,7 +2787,7 @@ async function gsSyncPull(silent,mode){
     const cloudConflicts=gasActiveConflictCodes(d.employees),localConflicts=gasActiveConflictCodes(employees);
     const bad=new Set([...cloudConflicts,...localConflicts]);
     const local=JSON.parse(JSON.stringify(employees));
-    for(const remote of d.employees){
+    if(mode!=='repaired')for(const remote of d.employees){
       const code=gasOwner(remote);if(!code||gasInactive(code)||d.employees.filter(e=>gasOwner(e)===code).length!==1)continue;
       if(bad.has(code)&&local.some(e=>gasOwner(e)===code))continue;
       const matches=local.filter(e=>gasOwner(e)===code);if(matches.length>1)continue;
@@ -2765,6 +2798,11 @@ async function gsSyncPull(silent,mode){
       recovered=gasPickRepaired(local,d.employees,d.gasRepairR1);
       if(!recovered){syncStatus('ไม่ได้โหลดผลซ่อม: ข้อมูลในเครื่องต่างจากผลบนคลาวด์',false);return false;}
       await kvSet('gas-repair-backup:'+uid(),{employees,activeEmpId,activeSelection,gset});
+    }
+    const previousScope=employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)));
+    const nextScope=local.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)));
+    if(gasNewOwnershipIssues(previousScope,nextScope).length){
+      syncStatus('หยุดก่อนรวมข้อมูล: ผลดึงจะเพิ่ม ID ซ้ำข้ามพนักงาน · ไม่บันทึกผลดึงและไม่ Push',silent);return false;
     }
     if(mode!=='repaired'){const url=gset.exportUrl;gset=Object.assign({},gset,d.gset||{},{exportUrl:url});}
     if(mode!=='repaired'&&d.customerDistances)for(const e of local){const code=gasOwner(e);if(!bad.has(code)&&Array.isArray(d.customerDistances[code]))e.prof.customerDistances=d.customerDistances[code];}
@@ -2818,16 +2856,6 @@ async function gasRepairDialog(){
   if(confirm('โหลด TL017 / November26 จากผลซ่อมที่บันทึกแล้ว โดยไม่ส่งกลับคลาวด์?'))await gsSyncPull(false,'repaired');
 }
 function gasPost(body){return fetch(validatedAppsScriptExecUrl(profile.exportUrl).toString(),{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,token:syncToken_(),ownerProtocol:GAS_PROTOCOL})});}
-// Local diagnostic, with the same profile filter and rules as gsSyncPush.
-function gasShowDuplicateReview(exactList){
-  const list=exactList||employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)));
-  const rows=ownershipScan(list,true,true);
-  const out=document.getElementById('gasDupReviewResult');
-  const labels={'employee-id':'ID โปรไฟล์','month-id':'ID เดือน','entry-id':'ID รายการ','receipt-id':'ID ใบเสร็จ','receipt-match':'รายละเอียดใบเสร็จตรงกัน (ต้องตรวจเพิ่ม)'};
-  out.value='ตรวจเฉพาะข้อมูลในเครื่อง · ไม่ Push · ไม่แก้ข้อมูล\n'+(rows.length?rows.map((r,i)=>(i+1)+'. '+(labels[r.type]||r.type)+' | '+r.locations.map(x=>x.code+' / '+(x.month||'ไม่ระบุเดือน')).join(' ↔ ')+(r.reference?' | ID: '+r.reference:'')).join('\n'):'ไม่พบข้อมูลอ้างอิงซ้ำตามเกณฑ์นี้ในข้อมูลที่เปิดอยู่');
-  out.hidden=false;
-}
-
 async function gsSyncPush(silent,replace){
   if(!gsReady()||!gasCanPush||gasPullBusy||gasRepairBusy||_syncBusy||replace)return;
   _syncBusy=true;
