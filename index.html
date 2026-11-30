@@ -753,7 +753,7 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="row"><div><label>ลิงก์ Google Sheet (Apps Script /exec) — สำหรับส่งออก/ซิงค์</label><input id="pExportUrl" placeholder="https://script.google.com/macros/s/.../exec"></div></div>
     <div class="row"><div><label>รหัสซิงค์ (SYNC_SECRET) — บันทึกเฉพาะอุปกรณ์นี้</label><input id="pSyncToken" type="password" autocomplete="off" placeholder="กรอกค่าเดียวกับ Script Property: SYNC_SECRET"></div></div>
     <div class="row"><div>
-      <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">🔄 ซิงค์ตอนนี้ (ดึง + ส่ง)</button>
+      <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่เดือนปัจจุบัน</button>
 <button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
 <textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
       <button class="btn btn-out btn-sm" id="btnTL074Reset" type="button">♻️ ดึง TL074 ที่ซ่อมแล้ว (ไม่ Push)</button>
@@ -1429,33 +1429,13 @@ function saveMonths(){return saveDB();}
 function saveCur(){return saveDB();}
 
 async function switchEmp(id){ if(id===activeSelection)return;const found=gasMenu(employees).find(e=>gasSelection(e)===id);if(!found){render();return;} syncActiveBack(); activateEmp(found);render();await kvSet('db',{v:2,employees,activeEmpId,activeSelection,gset}); }
-function addEmp(){ openProfile(true); }
-async function saveNewEmployee(next){
-  const val=id=>String($(id).value||'').trim();
-  const name=val('pName');
-  if(!name){toast('กรุณากรอกชื่อพนักงาน');return;}
-  if(!next||gasInactive(next)||employees.some(e=>gasOwner(e)===next)){
-    toast('รหัสพนักงานไม่ถูกต้องหรือซ้ำ');return;
-  }
-  const optional=id=>val(id)===''?null:(parseFloat(val(id))||0);
-  const prof={name,code:next,zone:val('pZone'),plate:val('pPlate'),fix:parseFloat(val('pFix'))||0,fixDate:val('pFixDate'),docNo:parseInt(val('pDoc'),10)||1,customerDistances:collectCD()};
+async function addEmp(){
+  syncActiveBack();
+  const prof={name:'พนักงานใหม่',code:'',zone:(employees[0]&&employees[0].prof.zone)||'',plate:'',fix:10000,fixDate:'',docNo:1};
   const nm={id:uid(),label:defaultMonthLabel(),createdAt:Date.now(),archived:false,
-    head:{balDate:val('pBalDate'),balAmount:parseFloat(val('pBalAmount'))||0,reimbDate:val('pReimbDate'),reimbAmount:optional('pReimbAmount'),totalAmount:optional('pTotalAmount')},entries:[]};
-  const emp={id:uid(),prof,months:{[nm.id]:nm},order:[nm.id],curMonth:nm.id,updatedAt:Date.now()};
-  const button=$('pSave');button.disabled=true;
-  try{
-    const db=await db();
-    const nextEmployees=[...employees,emp];
-    await new Promise((resolve,reject)=>{
-      const trx=db.transaction('kv','readwrite');
-      trx.oncomplete=resolve;
-      trx.onabort=()=>reject(trx.error||new Error('Employee save aborted'));
-      trx.objectStore('kv').put({v:2,employees:nextEmployees,activeEmpId:emp.id,activeSelection:gasSelection(emp),gset},'db');
-    });
-    employees.push(emp);activateEmp(emp);profileFormAdding=false;
-    $('profileModal').classList.remove('open');render();
-  }catch(error){console.error('Gasoline employee save failed',error);toast('บันทึกพนักงานไม่สำเร็จ');}
-  finally{button.disabled=false;}
+    head:{balDate:'',balAmount:0,reimbDate:'',reimbAmount:0},entries:[]};
+  const emp={id:uid(),prof,months:{[nm.id]:nm},order:[nm.id],curMonth:nm.id};
+  employees.push(emp); activateEmp(emp); await kvSet('db',{v:2,employees,activeEmpId,activeSelection,gset}); render(); openProfile();
 }
 
 /* ---- chronological month order (for live reconciliation chain) ---- */
@@ -1743,9 +1723,9 @@ function updateCDCount(){
   const count=[...document.querySelectorAll('#customerDistanceRows .customer-distance-row')].filter(row=>row.querySelector('.cdc').value.trim()).length;
   el.textContent=count+' รายการ';
 }
-function renderCD(rows=cList()){
+function renderCD(){
   const host=$('customerDistanceRows');host.innerHTML='';
-  (rows.length?rows:[{}]).forEach(addCD);updateCDCount();
+  const rows=cList();(rows.length?rows:[{}]).forEach(addCD);updateCDCount();
 }
 function collectCD(){
   const rows=[...document.querySelectorAll('#customerDistanceRows>div')];
@@ -1799,25 +1779,17 @@ async function bulkCustomers(){
 }
 $('btnAddCustomerDistance').onclick=()=>addCD();$('fabImportCustomers').onclick=()=>{closeFabMenu();$('pBulkCustomers').value='';$('bulkCustomerModal').classList.add('open');setTimeout(()=>$('pBulkCustomers').focus(),50)};$('bulkClose').onclick=()=> $('bulkCustomerModal').classList.remove('open');$('btnApplyBulkCustomers').onclick=bulkCustomers;
 /* ---------------- Profile modal ---------------- */
-let profileFormAdding=false;
-function openProfile(adding=false){
-  if($('pSave').disabled)return;
-  profileFormAdding=adding===true;
+function openProfile(){
   $('pCompany').value=profile.company;$('pName').value=profile.name;$('pCode').value=profile.code;
   $('pZone').value=profile.zone;$('pPlate').value=profile.plate;$('pCur').value=profile.currency;
   $('pFix').value=profile.fix;$('pFixDate').value=profile.fixDate||'';$('pDoc').value=profile.docNo;
   $('pApprove').value=profile.approve;$('pVerify').value=profile.verify;
-  $('pExportUrl').value=profile.exportUrl||'';$('pSyncToken').value=localStorage.getItem('gasoline_sync_token')||'';renderCD(profileFormAdding?[]:undefined);
-  const h=profileFormAdding?{}:((cur&&cur.head)||{});
+  $('pExportUrl').value=profile.exportUrl||'';$('pSyncToken').value=localStorage.getItem('gasoline_sync_token')||'';cList();renderCD();
+  const h=cur.head||{};
   $('pBalDate').value=h.balDate||'';$('pBalAmount').value=(h.balAmount||h.balAmount===0)?h.balAmount:'';
   $('pReimbDate').value=h.reimbDate||'';
   $('pReimbAmount').value=(h.reimbAmount!=null&&h.reimbAmount!=='')?h.reimbAmount:'';
   $('pTotalAmount').value=(h.totalAmount!=null&&h.totalAmount!=='')?h.totalAmount:'';
-  for(const id of ['pCompany','pCur','pApprove','pVerify','pExportUrl','pSyncToken'])$(id).disabled=profileFormAdding;
-  if(profileFormAdding){
-    for(const id of ['pName','pCode','pPlate','pFixDate'])$(id).value='';
-    $('pFix').value=10000;$('pDoc').value=1;
-  }
   $('profileModal').classList.add('open');
 }
 $('btnProfile').addEventListener('click',()=>{closeFabMenu();openProfile();});
@@ -1852,8 +1824,6 @@ $('restoreInput').addEventListener('change',async e=>{
   }catch(err){alert('กู้คืนไม่สำเร็จ: '+(err.message||err));}
 });
 $('pSave').addEventListener('click',async()=>{
-  if(!$('profileModal').classList.contains('open')||$('pSave').disabled)return;
-  if(profileFormAdding)return saveNewEmployee(gasCode($('pCode').value));
   const next=gasCode($('pCode').value),current=gasCode(profile.code);
   const owner=employees.find(e=>gasSelection(e)===activeSelection);
   if(!owner){toast('ไม่พบโปรไฟล์ที่กำลังแก้ไข กรุณาเลือกพนักงานอีกครั้ง');return;}
@@ -2027,7 +1997,7 @@ $('emDelete').addEventListener('click',async()=>{
   $('entryModal').classList.remove('open');
   render();
   toast('ลบรายการแล้ว · กำลังซิงค์การลบ');
-  if(gsReady())await gsSyncPush(true);
+  /* Changes are kept on this device until an explicit supported action. */
 });
 $('emSave').addEventListener('click',async()=>{
   const _mis=entryMonthMismatch($('emDate').value);
@@ -2655,7 +2625,7 @@ function rcptAll(){return tx('receipts','readonly').then(s=>new Promise((res,rej
 function blobToB64(blob){return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=()=>rej(r.error);r.readAsDataURL(blob);});}
 function b64ToBlob(b64,mime){const bin=atob(b64);const u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);return new Blob([u8],{type:mime||'application/octet-stream'});}
 
-function scheduleSyncPush(){clearTimeout(_syncPushTimer);_syncPushTimer=setTimeout(()=>{gsSyncPush(true);},2500);}
+function scheduleSyncPush(){ /* No background upload in current-month mode. */ }
 
 function ownershipScan(list, includeCandidates, detail){
   var seen=Object.create(null), issues=[], keys=Object.create(null);
@@ -2723,6 +2693,24 @@ function gasMatchRef(list,q){
   return refs.length===1&&r.valid&&r.code===q.code&&r.mid===q.mid&&r.eid===q.eid?r:null;
 }
 // Diagnostic only: do not change the safety gate or data ownership.
+/* GAS-STALE-NOV-01: drop a stale local TL017 November26 copy only if it is a strict subset
+   (by entry ID) of the cloud-repaired month. Never deletes rows or receipts that exist only there. */
+function gasPruneStaleRepairMonth(list,marker){
+  if(!marker||typeof marker.monthId!=='string')return 0;
+  const emps=(list||[]).filter(e=>gasOwner(e)==='TL017');if(emps.length!==1)return 0;
+  const emp=emps[0],keep=emp.months&&emp.months[marker.monthId];if(!keep)return 0;
+  const keepIds=new Set((keep.entries||[]).map(r=>r&&r.id));let removed=0;
+  Object.keys(emp.months||{}).forEach(id=>{
+    if(id===marker.monthId)return;
+    const m=emp.months[id];
+    if(!m||!/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(m.label||'').trim()))return;
+    const rows=m.entries||[];
+    if(!rows.every(r=>r&&keepIds.has(r.id)&&!(r.receiptIds||[]).length))return;
+    delete emp.months[id];emp.order=(emp.order||[]).filter(x=>x!==id);
+    if(emp.curMonth===id)emp.curMonth=marker.monthId;removed++;
+  });
+  return removed;
+}
 function gasActiveConflictCodes(list){
   const filtered=(list||[]).filter(e=>e&&gasOwner(e)&&!gasInactive(gasOwner(e))).map(e=>({
     prof:e.prof,months:Object.fromEntries(Object.entries(e.months||{}).map(([id,m])=>[id,{
@@ -2823,6 +2811,7 @@ async function gsSyncPull(silent,mode){
       const matches=local.filter(e=>gasOwner(e)===code);if(matches.length>1)continue;
       if(matches.length)local[local.indexOf(matches[0])]=mergeEmployee(matches[0],remote);else local.push(remote);
     }
+    if(mode!=='repaired')gasPruneStaleRepairMonth(local,d.gasRepairR1);
     let recovered=false;
     if(mode==='repaired'){
       recovered=gasPickRepaired(local,d.employees,d.gasRepairR1);
@@ -2831,7 +2820,8 @@ async function gsSyncPull(silent,mode){
     }
     const previousScope=employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)));
     const nextScope=local.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)));
-    if(gasNewOwnershipIssues(previousScope,nextScope).length){
+    const gasPrevBad=new Set(gasActiveConflictCodes(previousScope));
+    if(gasActiveConflictCodes(nextScope).some(c=>!gasPrevBad.has(c))){
       syncStatus('หยุดก่อนรวมข้อมูล: ผลดึงจะเพิ่ม ID ซ้ำข้ามพนักงาน · ไม่บันทึกผลดึงและไม่ Push',silent);return false;
     }
     if(mode!=='repaired'){const url=gset.exportUrl;gset=Object.assign({},gset,d.gset||{},{exportUrl:url});}
@@ -2853,23 +2843,28 @@ async function gasAppendSelectedMonth(){
   if(!gsReady()||gasPullBusy||gasRepairBusy||_syncBusy)return;
   const emp=employees.find(e=>gasSelection(e)===activeSelection),m=cur;
   if(!emp||!m||m.archived||!gasOwner(emp))return;
+  const period=nowMonthKey(), selection=activeSelection;
+  if(labelMonthKey(m)!==period||!emp.id||!m.id||gasInactive(gasOwner(emp))||employees.filter(e=>gasOwner(e)===gasOwner(emp)).length!==1){
+    syncStatus('Cannot verify a unique active employee and current month. No Push.',false);return;
+  }
   const q={code:gasOwner(emp),empId:emp.id,mid:m.id}, label=m.label;
   _syncBusy=true;gasCanPush=false;
   try{
     const p=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});
-    if(!p||!p.ok||p.ownerProtocol!==GAS_PROTOCOL||!p.revision||!p.month)throw Error('เดือนที่เลือกยังยืนยันเจ้าของไม่ได้ หรือยังไม่อัปเดต Apps Script · ไม่ Push');
+    if(!p||!p.ok||p.ownerProtocol!==GAS_PROTOCOL||!p.revision||!p.month||p.month.id!==q.mid||labelMonthKey(p.month)!==period||!Array.isArray(p.month.entries))throw Error('เดือนที่เลือกยังยืนยันเจ้าของไม่ได้ หรือยังไม่อัปเดต Apps Script · ไม่ Push');
     const existing=new Map(p.month.entries.filter(Boolean).map(r=>[r.id,r]));
     const local=activeEntries(m.entries);
     const sig=r=>JSON.stringify([r.date,r.refInv,r.amount,r.plate,r.vendor,r.desc,r.customer,r.docNo,r.distance,r.receiptIds||[]]);
     const differing=local.filter(r=>existing.has(r.id)&&sig(r)!==sig(existing.get(r.id))).length;
-    const rows=local.filter(r=>!existing.has(r.id)&&String(r.refInv||'').trim()&&!(r.receiptIds||[]).length&&Number(r.amount)>0).map(r=>({...r,receiptIds:[]}));
+    const rows=local.filter(r=>!existing.has(r.id)&&/^\d{4}-\d{2}-\d{2}$/.test(String(r.date||''))&&String(r.date).slice(0,7)===period&&String(r.refInv||'').trim()&&!(r.receiptIds||[]).length&&Number(r.amount)>0).map(r=>({...r,receiptIds:[]}));
     const held=local.filter(r=>!existing.has(r.id)).length-rows.length;
     const deleted=(m.entries||[]).some(r=>r&&Number(r.deletedAt)>0&&existing.has(r.id)&&!(Number(existing.get(r.id).deletedAt)>0));
     if(!rows.length){syncStatus((differing||held||deleted?'ไม่มีรายการใหม่ที่ส่งได้ · ยังไม่ส่งรายการแก้ไข ลบ หรือรายการที่มีใบเสร็จ':'ไม่มีรายการใหม่ให้ส่งสำหรับ '+q.code+' / '+label)+' · ไม่ Push',false);return;}
     if(employees.some(e=>Object.entries(e.months||{}).some(([mid,x])=>(e!==emp||mid!==m.id)&&(x.entries||[]).some(a=>rows.some(r=>r.id===a.id||(r.date===a.date&&String(r.refInv).trim().toUpperCase()===String(a.refInv||'').trim().toUpperCase()))))))throw Error('พบรายการใหม่ซ้ำกับข้อมูลในเครื่อง · ไม่ Push');
     const preview=rows.slice(0,10).map(r=>r.date+' / '+r.refInv+' / '+Number(r.amount).toFixed(2)).join('\n');
     if(!confirm('ส่งเฉพาะรายการใหม่ '+rows.length+' รายการของ '+q.code+' / '+label+'?\n'+preview+(rows.length>10?'\n…':'')+'\n\nไม่ทับรายการเดิม ไม่ส่งใบเสร็จ และไม่แก้แท็บรายงาน'))return;
-    const writeId=uid();await gasPost({action:'gasappendmonth',...q,rows,revision:p.revision,writeId});
+    if(activeSelection!==selection||cur!==m||m.archived||nowMonthKey()!==period){syncStatus('Selection changed. No Push.',false);return;}
+    const writeId=uid();await gasPost({action:'gasappendmonth' ,...q,rows,revision:p.revision,writeId});
     for(let i=0;i<3;i++){
       const v=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});
       if(v&&v.ok&&v.writeId===writeId&&rows.every(r=>v.month.entries.some(a=>a.id===r.id&&sig(a)===sig(r)))){
@@ -2881,7 +2876,12 @@ async function gasAppendSelectedMonth(){
   }catch(e){syncStatus(e.message||'ยังยืนยันการส่งไม่ได้',false);}finally{_syncBusy=false;}
 }
 
-async function gsSyncNow(){if(gasPullBusy||_syncBusy||gasRepairBusy)return;const selected=activeSelection,mid=cur&&cur.id;gasHadConflicts=false;if(await gsSyncPull(false))await gsSyncPush(false);else if(gasHadConflicts&&activeSelection===selected&&cur&&cur.id===mid)await gasAppendSelectedMonth();}
+async function gsSyncNow(){
+  if(!_ready||gasPullBusy||_syncBusy||gasRepairBusy)return;
+  if(!cur||cur.archived||labelMonthKey(cur)!==nowMonthKey()){syncStatus('เลือกเดือนปัจจุบันที่ยังเปิดอยู่ · ไม่ Push',false);return;}
+  if(!gsReady()){syncStatus('Configure the Apps Script URL before sending.',false);return;}
+  return gasAppendSelectedMonth();
+}
 async function gasRepairDialog(){
   if(confirm('โหลด TL017 / November26 จากผลซ่อมที่บันทึกแล้ว โดยไม่ส่งกลับคลาวด์?'))await gsSyncPull(false,'repaired');
 }
@@ -2892,7 +2892,7 @@ async function gsSyncPush(silent,replace){
   try{
     syncActiveBack();const list=JSON.parse(JSON.stringify(employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)))));
     if(!list.length){syncStatus('ไม่มีพนักงานที่มีรหัสพร้อมส่ง',silent);return;}
-    if(ownershipScan(list,true).length){if(!silent)gasShowDuplicateReview(list);syncStatus('พบข้อมูลอ้างอิงซ้ำในโปรไฟล์ที่จะส่ง · ไม่ Push',silent);return;}
+    if(gasActiveConflictCodes(list).length){if(!silent)gasShowDuplicateReview(list);syncStatus('พบข้อมูลอ้างอิงซ้ำในโปรไฟล์ที่จะส่ง · ไม่ Push',silent);return;}
     const writeId=uid();await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
     const d=await jsonpSync({action:'syncpull',t:Date.now()});
     if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId)throw Error('ยังยืนยันการบันทึกไม่ได้');
@@ -2977,14 +2977,7 @@ i18nRemember(); applyLanguage(appLang);
 (async function(){
   try{await load();render();
     _ready=true;
-    if(gsReady())gsSyncPull(true);                 // ดึงข้อมูลล่าสุดอัตโนมัติตอนเปิด (เงียบ)
-    document.addEventListener('visibilitychange',()=>{
-      if(!gsReady())return;
-      if(document.visibilityState==='visible')gsSyncPull(true);   // กลับเข้าแอป → ดึงล่าสุด
-      else gsSyncPush(true);                                      // ออกจากแอป → ส่งขึ้น
-    });
-    window.addEventListener('pagehide',()=>{if(gsReady())gsSyncPush(true);});
-    setInterval(()=>{ if(_ready&&gsReady()&&!_syncBusy&&document.visibilityState==='visible') gsSyncPull(true); },45000); // ดึงอัตโนมัติเป็นระยะ
+    // Current-month mode does not automatically pull or push historical data.
   }catch(err){console.error(err);alert('เริ่มต้นแอพไม่ได้: '+(err.message||err));}
 })();
 <\/script>
