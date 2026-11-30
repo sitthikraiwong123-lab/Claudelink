@@ -2876,10 +2876,24 @@ async function gasAppendSelectedMonth(){
   }catch(e){syncStatus(e.message||'ยังยืนยันการส่งไม่ได้',false);}finally{_syncBusy=false;}
 }
 
+/* GAS-STALE-NOV-02: before sending, read the repair marker from the cloud (read-only) and
+   drop a stale local TL017 November26 copy that is a strict subset of the repaired month. */
+async function gasHealStaleMonth(){
+  const emp=employees.find(e=>gasSelection(e)===activeSelection);
+  if(!emp||gasOwner(emp)!=='TL017')return false;
+  const d=await jsonpSync({action:'syncpull',t:Date.now()});
+  if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||!d.gasRepairR1)return false;
+  const before=cur&&cur.id;
+  if(!gasPruneStaleRepairMonth(employees,d.gasRepairR1))return false;
+  activateEmp(emp);await kvSet('db',{v:2,employees,activeEmpId,activeSelection,gset});render();
+  syncStatus('ลบเดือน November26 ที่ค้างเก่าในเครื่องแล้ว · เปิดเดือนที่ซ่อมแล้ว (มีบิล 1112) · ตรวจยอดแล้วกดส่งอีกครั้ง'+(before?'':''),false);
+  return true;
+}
 async function gsSyncNow(){
   if(!_ready||gasPullBusy||_syncBusy||gasRepairBusy)return;
-  if(!cur||cur.archived||labelMonthKey(cur)!==nowMonthKey()){syncStatus('เลือกเดือนปัจจุบันที่ยังเปิดอยู่ · ไม่ Push',false);return;}
   if(!gsReady()){syncStatus('Configure the Apps Script URL before sending.',false);return;}
+  try{if(await gasHealStaleMonth())return;}catch(_){}
+  if(!cur||cur.archived||labelMonthKey(cur)!==nowMonthKey()){syncStatus('เลือกเดือนปัจจุบันที่ยังเปิดอยู่ · ไม่ Push',false);return;}
   return gasAppendSelectedMonth();
 }
 async function gasRepairDialog(){
