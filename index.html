@@ -2493,7 +2493,8 @@ function empTabName(){
   return code?(nm+' ('+code+')'):nm;
 }
 async function gsExport(){
-  if(!gasCanPush||gasInactive(profile.code)){toast('ยังไม่อนุญาต Export: กรุณาตรวจการซิงค์ก่อน');return;}
+  if(!gasPullVerified&&gsReady()){toast('กำลังตรวจข้อมูลกับคลาวด์ก่อน Export…');await gsSyncPull(true);}
+  if(!gasPullVerified||gasInactive(profile.code)){toast('ยังไม่อนุญาต Export: ดึงข้อมูลจากคลาวด์ไม่ผ่าน · กด 🔄 ดึงข้อมูลจากคลาวด์ ในตั้งค่า');return;}
   const url=(profile.exportUrl||'').trim();
   if(!url || url.indexOf('http')!==0){ toast('⚠️ ใส่ลิงก์ Apps Script ในตั้งค่า (⚙︎) ก่อน'); openProfile(); return; }
   // ส่งทุกเดือนของพนักงานคนนี้ เรียงตามปฏิทิน (ชีตจะเขียนทับทั้งแท็บ → สะท้อนค่าคำนวณสดเสมอ)
@@ -2719,7 +2720,7 @@ function gasActiveConflictCodes(list){
   }));
   return [...new Set(ownershipScan(filtered,false).filter(x=>x.type==='entry-id'||x.type==='receipt-id').flatMap(x=>x.codes))].sort();
 }
-let gasPullBusy=false, gasCanPush=false, gasRepairBusy=false;
+let gasPullBusy=false, gasCanPush=false, gasRepairBusy=false, gasPullVerified=false;
 const GAS_PROTOCOL=5;
 function gasOwner(e){return gasCode(e&&e.prof&&e.prof.code);}
 function gasSelection(e){return JSON.stringify([String(e.id||''),gasOwner(e)]);}
@@ -2774,7 +2775,7 @@ async function gasReceiptButton(){
   if(gasPullBusy||gasRepairBusy||_syncBusy||!gsReady())return;
   const emp=employees.find(e=>gasSelection(e)===activeSelection),m=cur;
   if(!emp||!m)return;
-  gasPullBusy=true;gasCanPush=false;$('btnReceiptPull').disabled=true;
+  gasPullBusy=true;$('btnReceiptPull').disabled=true;
   try{
     const r=await gasDownloadReceipts(emp,m);
     syncStatus('ใบเสร็จ '+gasOwner(emp)+' / '+m.label+': ดึงแล้ว '+r.loaded+' · ในเครื่อง '+r.ready+' · รอตรวจ '+r.waiting+(r.failed.length?' · '+r.failed.slice(0,6).join(', '):'')+' · ไม่ Push',false);
@@ -2834,6 +2835,7 @@ async function gsSyncPull(silent,mode){
     render();
     gasHadConflicts=!!bad.size;
     gasCanPush=!bad.size&&mode!=='repaired';
+    gasPullVerified=gasCanPush;
     syncStatus((recovered?'เปิด TL017 / November26 จากผลซ่อมแล้ว': 'ดึงข้อมูลแล้ว')+(bad.size?' · ข้อมูลขัดกัน '+(cloudConflicts.length?'ใน _sync: '+cloudConflicts.join(', '):'')+(localConflicts.length?' ในเครื่อง: '+localConflicts.join(', '):'')+' · ยังไม่ Push':mode==='repaired'?' · ไม่ Push':''),silent);
     return gasCanPush;
   }catch(e){syncStatus('ดึงข้อมูลไม่สำเร็จ · ไม่ Push · '+e.message,silent);return false;}finally{gasPullBusy=false;}
@@ -2848,10 +2850,10 @@ async function gasAppendSelectedMonth(){
     syncStatus('Cannot verify a unique active employee and current month. No Push.',false);return;
   }
   const q={code:gasOwner(emp),empId:emp.id,mid:m.id}, label=m.label;
-  _syncBusy=true;gasCanPush=false;
+  _syncBusy=true;
   try{
     const p=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});
-    if(!p||!p.ok||p.ownerProtocol!==GAS_PROTOCOL||!p.revision||!p.month||p.month.id!==q.mid||labelMonthKey(p.month)!==period||!Array.isArray(p.month.entries))throw Error('เดือนที่เลือกยังยืนยันเจ้าของไม่ได้ หรือยังไม่อัปเดต Apps Script · ไม่ Push');
+    if(!p||!p.ok||p.ownerProtocol!==GAS_PROTOCOL||!p.revision||!p.month||p.month.id!==q.mid||labelMonthKey(p.month)!==period||!Array.isArray(p.month.entries))throw Error('เดือนที่เลือกยังยืนยันเจ้าของไม่ได้'+(p&&p.reason?' ['+p.reason+']':p&&p.code?' ['+p.code+']':' [Apps Script ยังเป็นเวอร์ชันเก่า]')+' · ไม่ Push');
     const existing=new Map(p.month.entries.filter(Boolean).map(r=>[r.id,r]));
     const local=activeEntries(m.entries);
     const sig=r=>JSON.stringify([r.date,r.refInv,r.amount,r.plate,r.vendor,r.desc,r.customer,r.docNo,r.distance,r.receiptIds||[]]);
