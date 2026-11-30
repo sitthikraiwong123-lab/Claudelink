@@ -754,10 +754,6 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="row"><div><label>รหัสซิงค์ (SYNC_SECRET) — บันทึกเฉพาะอุปกรณ์นี้</label><input id="pSyncToken" type="password" autocomplete="off" placeholder="กรอกค่าเดียวกับ Script Property: SYNC_SECRET"></div></div>
     <div class="row"><div>
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">🔄 ซิงค์ตอนนี้ (ดึง + ส่ง)</button>
-      <button class="btn btn-out btn-sm" id="btnCompareDevice" type="button">เทียบข้อมูลเครื่องกับคลาวด์ (ไม่ Push)</button>
-<button class="btn btn-out btn-sm" type="button" id="btnGasReadOnlyDiagnostics" onclick="gasReadOnlyDiagnostics()">ตรวจ Sync (อ่านอย่างเดียว)</button>
-<textarea id="gasReadOnlyDiagnosticsReport" class="inp" rows="9" readonly hidden aria-label="ผลตรวจ Sync" style="width:100%;margin-top:8px;font-family:monospace"></textarea>
-      <div id="gasComparePanel" hidden style="width:100%;margin:8px 0"><label for="gasCompareOutput">ผลเทียบข้อมูล (แตะค้างเพื่อคัดลอก)</label><textarea id="gasCompareOutput" readonly rows="8" style="width:100%;box-sizing:border-box;font-size:16px"></textarea></div>
       <button class="btn btn-out btn-sm" id="btnTL074Reset" type="button">♻️ ดึง TL074 ที่ซ่อมแล้ว (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
@@ -2662,16 +2658,15 @@ function gasMatchRef(list,q){
   var refs=gasReceiptRefs(list,q.id), r=refs[0];
   return refs.length===1&&r.valid&&r.code===q.code&&r.mid===q.mid&&r.eid===q.eid?r:null;
 }
-// Keep client Push validation consistent with the server active-ownership rule.
-function gasPushIssues(list){
+// Diagnostic only: do not change the safety gate or data ownership.
+function gasActiveConflictCodes(list){
   const filtered=(list||[]).filter(e=>e&&gasOwner(e)&&!gasInactive(gasOwner(e))).map(e=>({
     prof:e.prof,months:Object.fromEntries(Object.entries(e.months||{}).map(([id,m])=>[id,{
       label:m.label,entries:(m.entries||[]).filter(r=>r&&!(Number(r.deletedAt)>0))
     }]))
   }));
-  return ownershipScan(filtered,false).filter(x=>x.type==='entry-id'||x.type==='receipt-id');
+  return [...new Set(ownershipScan(filtered,false).filter(x=>x.type==='entry-id'||x.type==='receipt-id').flatMap(x=>x.codes))].sort();
 }
-function gasActiveConflictCodes(list){return [...new Set(gasPushIssues(list).flatMap(x=>x.codes))].sort();}
 let gasPullBusy=false, gasCanPush=false, gasRepairBusy=false;
 const GAS_PROTOCOL=5;
 function gasOwner(e){return gasCode(e&&e.prof&&e.prof.code);}
@@ -2733,18 +2728,45 @@ async function gasReceiptButton(){
     if(cur===m&&$('previewCard').style.display!=='none')$('previewCard').style.display='none';
   }finally{gasPullBusy=false;$('btnReceiptPull').disabled=false;}
 }
+/* Repair guard: compare the entire protected November26 month with the repaired cloud copy.
+   Never remove a month or profile from the outgoing payload to bypass REPAIR_STALE. */
+function gasRepairMonthCheck(list,cloud){
+  const marker=cloud&&cloud.gasRepairR1;
+  if(!marker||typeof marker.monthId!=='string')return {ok:true};
+  const target=(list||[]).filter(e=>gasOwner(e)==='TL017');
+  if(target.length!==1)return {ok:false,reason:'TL017 profile is missing or duplicated'};
+  const remote=(cloud.employees||[]).filter(e=>gasOwner(e)==='TL017');
+  if(remote.length!==1)return {ok:false,reason:'Cloud TL017 profile is missing or duplicated'};
+  const cloudMonth=remote[0].months&&remote[0].months[marker.monthId];
+  if(!cloudMonth||!Array.isArray(cloudMonth.entries)||cloudMonth.entries.length!==0)
+    return {ok:false,reason:'Repaired cloud month cannot be confirmed as empty'};
+  const months=target[0].months||{};
+  const nov=Object.keys(months).filter(id=>/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(months[id]&&months[id].label||'').trim()));
+  if(nov.some(id=>id!==marker.monthId))return {ok:false,reason:'A different November26 month ID exists locally'};
+  const local=months[marker.monthId];
+  if(!local||!Array.isArray(local.entries)||local.entries.length!==0)
+    return {ok:false,reason:'Local TL017 November26 is not the repaired empty month'};
+  return {ok:true};
+}
 function gasPickRepaired(local,remote,marker){
-  if(!marker)return false;
-  const candidates=list=>list.filter(e=>gasOwner(e)==='TL017'), ls=candidates(local), rs=candidates(remote);
-  if(ls.length>1||rs.length!==1)return false;
-  const m=rs[0].months&&rs[0].months[marker.monthId];
-  if(!m||m.id!==marker.monthId||!Array.isArray(m.entries))return false;
-  const e=ls[0];if(!e){local.push({...rs[0],months:{[m.id]:m},order:[m.id],curMonth:m.id});return true;}
-  const old=e.months&&e.months[m.id];
-  const sig=rows=>JSON.stringify(rows.map(r=>[r.id,r.date,r.refInv,r.amount,r.plate,r.vendor,r.receiptIds||[],r.deletedAt||0]).sort());
-  if(old&&old.entries&&old.entries.length&&sig(old.entries)!==sig(m.entries))return false;
-  e.months={...e.months,[m.id]:old&&old.entries&&old.entries.length?old:old?{...old,entries:m.entries}:m};
-  e.order=[...new Set([...(e.order||[]),m.id])];e.curMonth=m.id;return true;
+  if(!marker||typeof marker.monthId!=='string')return false;
+  const ls=local.filter(e=>gasOwner(e)==='TL017');
+  const rs=remote.filter(e=>gasOwner(e)==='TL017');
+  if(ls.length!==1||rs.length!==1)return false;
+  const cloud=rs[0].months&&rs[0].months[marker.monthId];
+  if(!cloud||cloud.id!==marker.monthId||!Array.isArray(cloud.entries)||cloud.entries.length!==0||
+     !/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(cloud.label||'').trim()))return false;
+  const emp=ls[0], months=emp.months||{};
+  const nov=Object.keys(months).filter(id=>/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(months[id]&&months[id].label||'').trim()));
+  if(nov.some(id=>id!==marker.monthId))return false;
+  const old=months[marker.monthId];
+  const oldRows=old&&Array.isArray(old.entries)?old.entries:[];
+  if(oldRows.length&&!confirm('TL017 / November26 มี '+oldRows.length+
+    ' รายการในเครื่อง แต่เดือนที่ซ่อมบนคลาวด์ว่าง\n\nสำรองข้อมูล Local ก่อนแทนเฉพาะเดือนนี้หรือไม่?\nข้อมูลเดือนอื่นและโปรไฟล์อื่นจะไม่ถูกลบ และจะไม่ Push'))return false;
+  emp.months={...months,[marker.monthId]:JSON.parse(JSON.stringify(cloud))};
+  emp.order=[...new Set([...(emp.order||[]),marker.monthId])];
+  emp.curMonth=marker.monthId;
+  return true;
 }
 async function gsSyncPull(silent,mode){
   if(!gsReady()||gasPullBusy||gasRepairBusy||_syncBusy||document.querySelector(silent?'.modal.open':'.modal.open:not(#profileModal)'))return false;
@@ -2757,7 +2779,7 @@ async function gsSyncPull(silent,mode){
     const cloudConflicts=gasActiveConflictCodes(d.employees),localConflicts=gasActiveConflictCodes(employees);
     const bad=new Set([...cloudConflicts,...localConflicts]);
     const local=JSON.parse(JSON.stringify(employees));
-    for(const remote of d.employees){
+    if(mode!=='repaired')for(const remote of d.employees){
       const code=gasOwner(remote);if(!code||gasInactive(code)||d.employees.filter(e=>gasOwner(e)===code).length!==1)continue;
       if(bad.has(code)&&local.some(e=>gasOwner(e)===code))continue;
       const matches=local.filter(e=>gasOwner(e)===code);if(matches.length>1)continue;
@@ -2821,89 +2843,21 @@ async function gasRepairDialog(){
   if(confirm('โหลด TL017 / November26 จากผลซ่อมที่บันทึกแล้ว โดยไม่ส่งกลับคลาวด์?'))await gsSyncPull(false,'repaired');
 }
 function gasPost(body){return fetch(validatedAppsScriptExecUrl(profile.exportUrl).toString(),{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,token:syncToken_(),ownerProtocol:GAS_PROTOCOL})});}
-// The diagnostic and the real Push use the same local gate.
-function gasOutgoingProfiles(){return JSON.parse(JSON.stringify(employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)))));}
-function gasPushReport(issues){
-  const types={'employee-id':'ID โปรไฟล์ซ้ำ','month-id':'ID เดือนซ้ำ','entry-id':'ID รายการซ้ำ','receipt-id':'ID ใบเสร็จซ้ำ','receipt-match':'รายละเอียดใบเสร็จตรงกัน (ต้องตรวจเจ้าของ)'};
-  return issues.map(x=>[x.codes.join(' ↔ '),x.month||'ระดับโปรไฟล์',types[x.type]||x.type].join(' | '));
-}
-function gasShowPushBlock(issues){
-  const panel=$('gasComparePanel'),out=$('gasCompareOutput');
-  panel.hidden=false;out.value='จุดที่หยุด Push รอบนี้ (ยังไม่ได้ส่ง)\nคู่รหัส | เดือนที่ตัวตรวจรายงาน | สาเหตุ\n'+gasPushReport(issues).join('\n');
-  const first=gasPushReport(issues.slice(0,1))[0];
-  return 'ไม่ Push: '+first+(issues.length>1?' · ดูผลทั้งหมดในตั้งค่า':'');
-}
-
-// Read-only diagnostic. No write request or storage mutation originates here.
-let gasDiagnosticLastAttempt=null;
-function gasDiagnosticFields(d){
-  const safe=v=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,100}$/.test(v)?v:null;
-  return {ok:d&&typeof d.ok==='boolean'?d.ok:null,
-    code:safe(d&&d.code), ownerProtocol:d&&Number.isInteger(d.ownerProtocol)?d.ownerProtocol:null,
-    lastOwnerWrite:safe(d&&d.lastOwnerWrite),
-    recoveredFromBackup:d&&typeof d.recoveredFromBackup==='boolean'?d.recoveredFromBackup:null};
-}
-
-function gasOutcomeFor(d,writeId){
-  const s=d&&d.writeStatus;
-  return writeId&&d&&d.ok===true&&d.ownerProtocol===GAS_PROTOCOL&&d.writeStatusVersion===1&&s&&s.writeId===writeId&&
-    ['committed','rejected','unconfirmed'].includes(s.status)?s:null;
-}
-function gasWriteVerified(d,writeId){
-  if(!d||d.ok!==true||d.ownerProtocol!==GAS_PROTOCOL||d.recoveredFromBackup===true||!Array.isArray(d.employees))return false;
-  const s=gasOutcomeFor(d,writeId);
-  return s?s.status==='committed':d.lastOwnerWrite===writeId;
-}
-async function gasReadOnlyDiagnostics(){
-  const button=document.getElementById('btnGasReadOnlyDiagnostics');
-  const output=document.getElementById('gasReadOnlyDiagnosticsReport');
-  const attempt=gasDiagnosticLastAttempt;
-  const report={expectedProtocol:GAS_PROTOCOL, attemptedWriteId:attempt?attempt.writeId:null,
-    lastVerification:attempt?attempt.reply:null,
-    postResult:'Not readable with no-cors', matchesAttempt:null};
-  button.disabled=true; output.hidden=false; output.value='Reading cloud status...';
-  try{
-    const d=await jsonpSync({action:'syncpull',t:Date.now(),...(attempt?{verifyWriteId:attempt.writeId}:{})});
-    report.cloud=gasDiagnosticFields(d);
-    report.writeStatusVersion=d&&d.writeStatusVersion===1?1:null;
-    const outcome=gasOutcomeFor(d,attempt&&attempt.writeId);
-    report.requestOutcome=outcome?{status:outcome.status,code:outcome.code}:null;
-    if(attempt&&report.cloud.ok===true){
-      report.matchesAttempt=report.cloud.lastOwnerWrite===attempt.writeId;
-      report.requestConfirmed=gasWriteVerified(d,attempt.writeId);
-    }
-  }catch(e){
-    report.cloud={ok:null,code:gasDiagnosticFields(e).code||'READ_REQUEST_FAILED'};
-  }finally{
-    output.value=JSON.stringify(report,null,2); button.disabled=false;
-  }
-}
 async function gsSyncPush(silent,replace){
   if(!gsReady()||!gasCanPush||gasPullBusy||gasRepairBusy||_syncBusy||replace)return;
   _syncBusy=true;
   try{
-    syncActiveBack();const list=gasOutgoingProfiles();
+    syncActiveBack();const list=JSON.parse(JSON.stringify(employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)))));
     if(!list.length){syncStatus('ไม่มีพนักงานที่มีรหัสพร้อมส่ง',silent);return;}
-    const issues=gasPushIssues(list);
-    if(issues.length){syncStatus(gasShowPushBlock(issues),silent);return;}
-    const writeId=uid();gasDiagnosticLastAttempt={writeId,reply:null};await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
-    // Web App may expose the previous read immediately after a no-cors POST.
-    // Retry ONLY read-only confirmation for this writeId; never send another push.
-    let d=null, outcome=null;
-    for(let attempt=0;attempt<5;attempt++){
-      if(attempt)await new Promise(resolve=>setTimeout(resolve,600*attempt));
-      try{
-        d=await jsonpSync({action:'syncpull',t:Date.now(),verifyWriteId:writeId},{timeoutMs:30000});
-        outcome=gasOutcomeFor(d,writeId);
-        if(gasWriteVerified(d,writeId)||outcome&&outcome.status==='rejected')break;
-      }catch(_){ /* Do not send another write. */ }
-    }
-    gasDiagnosticLastAttempt.reply=gasDiagnosticFields(d);
-    if(!gasWriteVerified(d,writeId)){
-      const rejected=outcome&&outcome.status==='rejected';
-      const label=rejected?'คลาวด์ปฏิเสธคำขอ':'ยังยืนยันการบันทึกไม่ได้';
-      throw Error(label+' ['+writeId+']'+(outcome&&outcome.code?' · '+outcome.code:'')+' · ตรวจ Sync (อ่านอย่างเดียว) ก่อนส่งซ้ำ');
-    }
+    if(ownershipScan(list,true).length){syncStatus('พบข้อมูลอ้างอิงซ้ำในโปรไฟล์ที่จะส่ง · ไม่ Push',silent);return;}
+    const preflight=await jsonpSync({action:'syncpull',t:Date.now()});
+    if(!preflight||!preflight.ok||preflight.ownerProtocol!==GAS_PROTOCOL||preflight.recoveredFromBackup||!Array.isArray(preflight.employees))
+      throw Error('ตรวจข้อมูลคลาวด์ก่อน Push ไม่สำเร็จ · ไม่ส่งข้อมูล');
+    const repairCheck=gasRepairMonthCheck(list,preflight);
+    if(!repairCheck.ok)throw Error('REPAIR_STALE: '+repairCheck.reason+' · ใช้ปุ่มโหลดผลซ่อมเดิม (ไม่ Push) และตรวจข้อมูลก่อนส่ง');
+    const writeId=uid();await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
+    const d=await jsonpSync({action:'syncpull',t:Date.now()});
+    if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId)throw Error('ยังยืนยันการบันทึกไม่ได้');
     let pending=0;
     for(const r of await rcptAll()){
       if(r.synced||!r.blob)continue;
@@ -2972,80 +2926,6 @@ async function resetTL074FromCloud(){
   finally{gasPullBusy=false;btn.disabled=false;}
 }
 $('btnTL074Reset').addEventListener('click',resetTL074FromCloud);
-
-const gasCompareCodes = new Set(['TL017','TL026','TL029']);
-function gasCompareRows(list){
-  const rows=[];
-  for(const e of list){
-    const code=gasOwner(e);
-    if(!code||gasInactive(code))continue;
-    for(const [mid,m] of Object.entries(e.months||{})){
-      for(const r of (m.entries||[])){
-        if(!r)continue;
-        rows.push({code,mid,label:m.label||mid,r});
-      }
-    }
-  }
-  return rows;
-}
-function gasBuildComparison(local,cloud){
-  function indexes(rows){
-    const scope=new Map(), ids=new Map();
-    const put=(map,key,row)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(row);};
-    for(const x of rows){
-      if(x.r.id)put(scope,JSON.stringify([x.code,x.mid,x.r.id]),x);
-      if(Number(x.r.deletedAt)>0)continue;
-      if(x.r.id)put(ids,'entry:'+x.r.id,x);
-      for(const id of new Set(x.r.receiptIds||[]))if(id)put(ids,'receipt:'+id,x);
-    }
-    return {scope,ids};
-  }
-  const l=gasCompareRows(local),c=gasCompareRows(cloud),li=indexes(l),ci=indexes(c);
-  function content(r){
-    const keys=Object.keys(r).filter(k=>!['updatedAt','createdAt','deletedAt'].includes(k)).sort();
-    return JSON.stringify(keys.map(k=>[k,k==='receiptIds'?[...(r[k]||[])].sort():r[k]]));
-  }
-  const report=[];
-  for(const [source,rows,mine,opposite] of [['ในเครื่อง',l,li,ci],['_sync',c,ci,li]]){
-    for(const x of rows){
-      if(!gasCompareCodes.has(x.code)||Number(x.r.deletedAt)>0)continue;
-      const key=JSON.stringify([x.code,x.mid,x.r.id]);
-      const match=x.r.id?opposite.scope.get(key)||[]:[];
-      const issues=[];
-      if(!x.r.id)issues.push('ไม่มี ID รายการ');
-      else if(!match.length)issues.push(source==='ในเครื่อง'?'ไม่พบ ID เดียวกันใน _sync (เก็บไว้ก่อน)':'ไม่พบ ID เดียวกันในเครื่อง');
-      else if(match.length!==1||(mine.scope.get(key)||[]).length!==1)issues.push('ID ซ้ำภายในพนักงานและเดือนเดียวกัน');
-      else if(Number(match[0].r.deletedAt)>0)issues.push('อีกฝั่งทำเครื่องหมายลบ');
-      else if(content(match[0].r)!==content(x.r))issues.push('รายละเอียดหรือใบเสร็จต่างกัน');
-      for(const [type,keys] of [['entry',x.r.id?[x.r.id]:[]],['receipt',new Set(x.r.receiptIds||[])]]){
-        const peers=new Set();
-        for(const id of keys)for(const peer of (mine.ids.get(type+':'+id)||[]))if(peer.code!==x.code)peers.add(peer.code);
-        if(peers.size)issues.push((type==='entry'?'ID รายการ':'ID ใบเสร็จ')+' ชนกับ '+[...peers].sort().join(', '));
-      }
-      if(issues.length)report.push([source,x.code,x.label,x.r.date||'-',x.r.refInv||'-',x.r.amount??'-',issues.join(' / ')].join(' | '));
-    }
-  }
-  return report;
-}
-async function gasCompareOnDevice(){
-  if(gasPullBusy||gasRepairBusy||_syncBusy){toast('มีงานซิงค์กำลังทำงาน กรุณาลองอีกครั้ง');return;}
-  if(!gsReady()){toast('กรุณาตรวจการตั้งค่าซิงค์ในแอป');return;}
-  const btn=$('btnCompareDevice'), out=$('gasCompareOutput'), panel=$('gasComparePanel');
-  btn.disabled=true; gasPullBusy=true; gasCanPush=false;
-  clearTimeout(_syncPushTimer);
-  panel.hidden=false;out.value='กำลังอ่านข้อมูลในเครื่องและ _sync ...';
-  try{
-    const local=JSON.parse(JSON.stringify(employees));
-    const d=await jsonpSync({action:'syncpull',t:Date.now()});
-    if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.recoveredFromBackup||!Array.isArray(d.employees)||!d.employees.length)throw Error('ไม่ได้รับ _sync ปัจจุบันที่ยืนยันได้');
-    const report=gasBuildComparison(local,d.employees);
-    const issues=gasPushIssues(gasOutgoingProfiles());
-    const preflight=issues.length?'\n\nตรวจเงื่อนไขก่อน Push (ทุกโปรไฟล์ที่จะส่ง): ไม่ผ่าน\nคู่รหัส | เดือนที่ตัวตรวจรายงาน | สาเหตุ\n'+gasPushReport(issues).join('\n'):'\n\nตรวจเงื่อนไขก่อน Push (ทุกโปรไฟล์ที่จะส่ง): ไม่พบเงื่อนไขบล็อกในชุดข้อมูลที่ตรวจ ยังไม่ได้ทดสอบส่ง';
-    out.value='เทียบแบบอ่านอย่างเดียว: TL017 / TL026 / TL029\nแหล่ง | รหัส | เดือน | วันที่ | เลขอ้างอิง | ยอด | ผลตรวจ\n'+(report.length?report.join('\n'):'ไม่พบความต่างระดับรายการหรือ ID ที่ตรวจในสามรหัสนี้')+preflight+'\n\nไม่ได้เปลี่ยนข้อมูลหรือ Push';
-  }catch(e){out.value='เทียบไม่สำเร็จ: '+(e.message||'อ่านข้อมูลไม่ได้')+' · ไม่ Push';}
-  finally{gasPullBusy=false;btn.disabled=false;}
-}
-$('btnCompareDevice').addEventListener('click',gasCompareOnDevice);
 
 $('btnSyncNow').addEventListener('click',gsSyncNow);
 $('btnGasRepair').addEventListener('click',gasRepairDialog);
