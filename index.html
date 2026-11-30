@@ -756,6 +756,7 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่เดือนปัจจุบัน</button>
 <button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
 <textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
+      <button class="btn btn-out btn-sm" id="btnPullNow" type="button">🔄 ดึงข้อมูลจากคลาวด์ (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
 
@@ -2929,6 +2930,7 @@ async function gsSyncPush(silent,replace){
 
 $('btnSyncNow').addEventListener('click',gsSyncNow);
 $('btnGasRepair').addEventListener('click',gasRepairDialog);
+$('btnPullNow').addEventListener('click',async()=>{const b=$('btnPullNow');b.disabled=true;try{await gsSyncPull(false);}finally{b.disabled=false;}});
 $('btnReceiptPull').addEventListener('click',gasReceiptButton);
 /* ---------------- Zoom ---------------- */
 function openZoom(url){$('zoomImg').src=url;$('zoom').classList.add('open');}
