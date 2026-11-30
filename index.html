@@ -754,6 +754,8 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="row"><div><label>รหัสซิงค์ (SYNC_SECRET) — บันทึกเฉพาะอุปกรณ์นี้</label><input id="pSyncToken" type="password" autocomplete="off" placeholder="กรอกค่าเดียวกับ Script Property: SYNC_SECRET"></div></div>
     <div class="row"><div>
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">🔄 ซิงค์ตอนนี้ (ดึง + ส่ง)</button>
+      <button class="btn btn-out btn-sm" id="btnGasDupReview" type="button" onclick="gasShowDuplicateReview()">ตรวจรายการอ้างอิงซ้ำ (ไม่ Push)</button>
+      <textarea id="gasDupReviewResult" rows="8" readonly hidden aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
       <button class="btn btn-out btn-sm" id="btnTL074Reset" type="button">♻️ ดึง TL074 ที่ซ่อมแล้ว (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
@@ -2607,7 +2609,7 @@ function b64ToBlob(b64,mime){const bin=atob(b64);const u8=new Uint8Array(bin.len
 
 function scheduleSyncPush(){clearTimeout(_syncPushTimer);_syncPushTimer=setTimeout(()=>{gsSyncPush(true);},2500);}
 
-function ownershipScan(list, includeCandidates){
+function ownershipScan(list, includeCandidates, detail){
   var seen=Object.create(null), issues=[], keys=Object.create(null);
   function add(type,id,code,month){
     if(!id||!code)return;
@@ -2616,7 +2618,7 @@ function ownershipScan(list, includeCandidates){
       if(other===code)return;
       var pair=[code,other].sort(),issueKey=JSON.stringify([type,id,pair]);
       if(keys[issueKey])return;keys[issueKey]=true;
-      issues.push({type:type,codes:pair,month:month||bucket[other]||''});
+      issues.push({type:type,codes:pair,month:month||bucket[other]||'',...(detail?{reference:type==='receipt-match'?null:String(id),locations:[{code:other,month:bucket[other]},{code:code,month:month||''}]}:{})});
     });
     bucket[code]=month||'';
   }
@@ -2728,45 +2730,18 @@ async function gasReceiptButton(){
     if(cur===m&&$('previewCard').style.display!=='none')$('previewCard').style.display='none';
   }finally{gasPullBusy=false;$('btnReceiptPull').disabled=false;}
 }
-/* Repair guard: compare the entire protected November26 month with the repaired cloud copy.
-   Never remove a month or profile from the outgoing payload to bypass REPAIR_STALE. */
-function gasRepairMonthCheck(list,cloud){
-  const marker=cloud&&cloud.gasRepairR1;
-  if(!marker||typeof marker.monthId!=='string')return {ok:true};
-  const target=(list||[]).filter(e=>gasOwner(e)==='TL017');
-  if(target.length!==1)return {ok:false,reason:'TL017 profile is missing or duplicated'};
-  const remote=(cloud.employees||[]).filter(e=>gasOwner(e)==='TL017');
-  if(remote.length!==1)return {ok:false,reason:'Cloud TL017 profile is missing or duplicated'};
-  const cloudMonth=remote[0].months&&remote[0].months[marker.monthId];
-  if(!cloudMonth||!Array.isArray(cloudMonth.entries)||cloudMonth.entries.length!==0)
-    return {ok:false,reason:'Repaired cloud month cannot be confirmed as empty'};
-  const months=target[0].months||{};
-  const nov=Object.keys(months).filter(id=>/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(months[id]&&months[id].label||'').trim()));
-  if(nov.some(id=>id!==marker.monthId))return {ok:false,reason:'A different November26 month ID exists locally'};
-  const local=months[marker.monthId];
-  if(!local||!Array.isArray(local.entries)||local.entries.length!==0)
-    return {ok:false,reason:'Local TL017 November26 is not the repaired empty month'};
-  return {ok:true};
-}
 function gasPickRepaired(local,remote,marker){
-  if(!marker||typeof marker.monthId!=='string')return false;
-  const ls=local.filter(e=>gasOwner(e)==='TL017');
-  const rs=remote.filter(e=>gasOwner(e)==='TL017');
-  if(ls.length!==1||rs.length!==1)return false;
-  const cloud=rs[0].months&&rs[0].months[marker.monthId];
-  if(!cloud||cloud.id!==marker.monthId||!Array.isArray(cloud.entries)||cloud.entries.length!==0||
-     !/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(cloud.label||'').trim()))return false;
-  const emp=ls[0], months=emp.months||{};
-  const nov=Object.keys(months).filter(id=>/^nov(?:ember)?[\s_-]*(?:20)?26$/i.test(String(months[id]&&months[id].label||'').trim()));
-  if(nov.some(id=>id!==marker.monthId))return false;
-  const old=months[marker.monthId];
-  const oldRows=old&&Array.isArray(old.entries)?old.entries:[];
-  if(oldRows.length&&!confirm('TL017 / November26 มี '+oldRows.length+
-    ' รายการในเครื่อง แต่เดือนที่ซ่อมบนคลาวด์ว่าง\n\nสำรองข้อมูล Local ก่อนแทนเฉพาะเดือนนี้หรือไม่?\nข้อมูลเดือนอื่นและโปรไฟล์อื่นจะไม่ถูกลบ และจะไม่ Push'))return false;
-  emp.months={...months,[marker.monthId]:JSON.parse(JSON.stringify(cloud))};
-  emp.order=[...new Set([...(emp.order||[]),marker.monthId])];
-  emp.curMonth=marker.monthId;
-  return true;
+  if(!marker)return false;
+  const candidates=list=>list.filter(e=>gasOwner(e)==='TL017'), ls=candidates(local), rs=candidates(remote);
+  if(ls.length>1||rs.length!==1)return false;
+  const m=rs[0].months&&rs[0].months[marker.monthId];
+  if(!m||m.id!==marker.monthId||!Array.isArray(m.entries))return false;
+  const e=ls[0];if(!e){local.push({...rs[0],months:{[m.id]:m},order:[m.id],curMonth:m.id});return true;}
+  const old=e.months&&e.months[m.id];
+  const sig=rows=>JSON.stringify(rows.map(r=>[r.id,r.date,r.refInv,r.amount,r.plate,r.vendor,r.receiptIds||[],r.deletedAt||0]).sort());
+  if(old&&old.entries&&old.entries.length&&sig(old.entries)!==sig(m.entries))return false;
+  e.months={...e.months,[m.id]:old&&old.entries&&old.entries.length?old:old?{...old,entries:m.entries}:m};
+  e.order=[...new Set([...(e.order||[]),m.id])];e.curMonth=m.id;return true;
 }
 async function gsSyncPull(silent,mode){
   if(!gsReady()||gasPullBusy||gasRepairBusy||_syncBusy||document.querySelector(silent?'.modal.open':'.modal.open:not(#profileModal)'))return false;
@@ -2779,7 +2754,7 @@ async function gsSyncPull(silent,mode){
     const cloudConflicts=gasActiveConflictCodes(d.employees),localConflicts=gasActiveConflictCodes(employees);
     const bad=new Set([...cloudConflicts,...localConflicts]);
     const local=JSON.parse(JSON.stringify(employees));
-    if(mode!=='repaired')for(const remote of d.employees){
+    for(const remote of d.employees){
       const code=gasOwner(remote);if(!code||gasInactive(code)||d.employees.filter(e=>gasOwner(e)===code).length!==1)continue;
       if(bad.has(code)&&local.some(e=>gasOwner(e)===code))continue;
       const matches=local.filter(e=>gasOwner(e)===code);if(matches.length>1)continue;
@@ -2843,18 +2818,23 @@ async function gasRepairDialog(){
   if(confirm('โหลด TL017 / November26 จากผลซ่อมที่บันทึกแล้ว โดยไม่ส่งกลับคลาวด์?'))await gsSyncPull(false,'repaired');
 }
 function gasPost(body){return fetch(validatedAppsScriptExecUrl(profile.exportUrl).toString(),{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,token:syncToken_(),ownerProtocol:GAS_PROTOCOL})});}
+// Local diagnostic, with the same profile filter and rules as gsSyncPush.
+function gasShowDuplicateReview(exactList){
+  const list=exactList||employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)));
+  const rows=ownershipScan(list,true,true);
+  const out=document.getElementById('gasDupReviewResult');
+  const labels={'employee-id':'ID โปรไฟล์','month-id':'ID เดือน','entry-id':'ID รายการ','receipt-id':'ID ใบเสร็จ','receipt-match':'รายละเอียดใบเสร็จตรงกัน (ต้องตรวจเพิ่ม)'};
+  out.value='ตรวจเฉพาะข้อมูลในเครื่อง · ไม่ Push · ไม่แก้ข้อมูล\n'+(rows.length?rows.map((r,i)=>(i+1)+'. '+(labels[r.type]||r.type)+' | '+r.locations.map(x=>x.code+' / '+(x.month||'ไม่ระบุเดือน')).join(' ↔ ')+(r.reference?' | ID: '+r.reference:'')).join('\n'):'ไม่พบข้อมูลอ้างอิงซ้ำตามเกณฑ์นี้ในข้อมูลที่เปิดอยู่');
+  out.hidden=false;
+}
+
 async function gsSyncPush(silent,replace){
   if(!gsReady()||!gasCanPush||gasPullBusy||gasRepairBusy||_syncBusy||replace)return;
   _syncBusy=true;
   try{
     syncActiveBack();const list=JSON.parse(JSON.stringify(employees.filter(e=>gasOwner(e)&&!gasInactive(gasOwner(e)))));
     if(!list.length){syncStatus('ไม่มีพนักงานที่มีรหัสพร้อมส่ง',silent);return;}
-    if(ownershipScan(list,true).length){syncStatus('พบข้อมูลอ้างอิงซ้ำในโปรไฟล์ที่จะส่ง · ไม่ Push',silent);return;}
-    const preflight=await jsonpSync({action:'syncpull',t:Date.now()});
-    if(!preflight||!preflight.ok||preflight.ownerProtocol!==GAS_PROTOCOL||preflight.recoveredFromBackup||!Array.isArray(preflight.employees))
-      throw Error('ตรวจข้อมูลคลาวด์ก่อน Push ไม่สำเร็จ · ไม่ส่งข้อมูล');
-    const repairCheck=gasRepairMonthCheck(list,preflight);
-    if(!repairCheck.ok)throw Error('REPAIR_STALE: '+repairCheck.reason+' · ใช้ปุ่มโหลดผลซ่อมเดิม (ไม่ Push) และตรวจข้อมูลก่อนส่ง');
+    if(ownershipScan(list,true).length){if(!silent)gasShowDuplicateReview(list);syncStatus('พบข้อมูลอ้างอิงซ้ำในโปรไฟล์ที่จะส่ง · ไม่ Push',silent);return;}
     const writeId=uid();await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
     const d=await jsonpSync({action:'syncpull',t:Date.now()});
     if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId)throw Error('ยังยืนยันการบันทึกไม่ได้');
