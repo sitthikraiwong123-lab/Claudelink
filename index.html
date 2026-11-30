@@ -756,7 +756,6 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่เดือนปัจจุบัน</button>
 <button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
 <textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
-      <button class="btn btn-out btn-sm" id="btnTL074Reset" type="button">♻️ ดึง TL074 ที่ซ่อมแล้ว (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
 
@@ -2927,57 +2926,6 @@ async function gsSyncPush(silent,replace){
 }
 
 
-/* TL074-CLOUD-RESET-01: explicit read-only cloud pull, local-only replacement.
- * Never uploads, deletes receipt blobs, or touches other employee profiles. */
-async function resetTL074FromCloud(){
-  if(gasPullBusy||gasRepairBusy||_syncBusy){toast('มีงานซิงค์อื่นกำลังทำงาน');return false;}
-  if(!gsReady()){toast('กรุณาตรวจ URL ของ Apps Script');return false;}
-  const btn=$('btnTL074Reset');
-  btn.disabled=true;
-  gasPullBusy=true;gasCanPush=false;gasHadConflicts=false;
-  if(_syncPushTimer){clearTimeout(_syncPushTimer);_syncPushTimer=null;}
-  try{
-    const d=await jsonpSync({action:'syncpull',t:Date.now()});
-    if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.recoveredFromBackup||!Array.isArray(d.employees))throw Error('ไม่สามารถยืนยันข้อมูล _sync ปัจจุบันได้');
-    const targets=d.employees.filter(e=>gasOwner(e)==='TL074');
-    if(targets.length!==1)throw Error('บนคลาวด์ต้องมี TL074 เพียงหนึ่งโปรไฟล์');
-    const remote=targets[0];
-    const ids=Object.keys(remote.months||{});
-    if(remote.id!=='mww86lwijddlxg'||ids.length!==1||ids[0]!=='mw483eub03wv0l')throw Error('โครงสร้าง TL074 บนคลาวด์ยังไม่ตรงกับผลซ่อม');
-    const m=remote.months[ids[0]];
-    if(!m||m.id!==ids[0]||m.label!=='November26'||!Array.isArray(m.entries)||m.entries.length!==0)throw Error('November26 บนคลาวด์ยังไม่ใช่เดือนว่าง');
-    if(!Array.isArray(remote.prof&&remote.prof.customerDistances)||remote.prof.customerDistances.length!==0)throw Error('ระยะทางเก่าใน _sync ยังไม่ว่าง');
-    const cloudDistance=d.customerDistances&&d.customerDistances.TL074;
-    if(cloudDistance&&(!Array.isArray(cloudDistance)||cloudDistance.length))throw Error('CustomerDistances บนคลาวด์ยังมีระยะทาง TL074');
-    const existing=employees.filter(e=>gasOwner(e)==='TL074');
-    if(existing.length>1)throw Error('มี TL074 ซ้ำในเครื่อง กรุณาตรวจโปรไฟล์ก่อน');
-    if(!confirm('ยืนยันแทนที่เฉพาะ TL074 ในเครื่องด้วย November26 ว่างจาก _sync?\nข้อมูล TL074 เดิมจะถูกเก็บสำรองในเครื่อง และจะไม่ Push'))return false;
-    // Preserve current edits before taking the local snapshot.
-    syncActiveBack();
-    const backup={v:2,employees:JSON.parse(JSON.stringify(employees)),activeEmpId,activeSelection,gset:JSON.parse(JSON.stringify(gset)),at:Date.now()};
-    const backupKey='tl074-reset-backup-'+uid();
-    await kvSet(backupKey,backup);
-    const newList=employees.slice();
-    const fresh=JSON.parse(JSON.stringify(remote));
-    fresh.prof.customerDistances=[];
-    fresh.order=[ids[0]];fresh.curMonth=ids[0];
-    if(existing.length===1)newList.splice(newList.indexOf(existing[0]),1,fresh);
-    else newList.push(fresh);
-    // Only commit the new in-memory roster after the backup succeeded.
-    employees=newList;
-    activateEmp(fresh);
-    await kvSet('db',{v:2,employees,activeEmpId,activeSelection,gset});
-    $('profileModal').classList.remove('open');
-    const preview=$('previewCard');if(preview)preview.style.display='none';
-    render();
-    gasCanPush=false;gasHadConflicts=false;
-    syncStatus('TL074 รีเซ็ตจาก _sync แล้ว: November26 / 0 รายการ / 0.00 บาท · ไม่ Push',false);
-    console.info('TL074 reset: local backup key',backupKey);
-    return true;
-  }catch(err){gasCanPush=false;syncStatus('รีเซ็ต TL074 ไม่สำเร็จ: '+(err&&err.message||err)+' · ไม่ Push',false);return false;}
-  finally{gasPullBusy=false;btn.disabled=false;}
-}
-$('btnTL074Reset').addEventListener('click',resetTL074FromCloud);
 
 $('btnSyncNow').addEventListener('click',gsSyncNow);
 $('btnGasRepair').addEventListener('click',gasRepairDialog);
