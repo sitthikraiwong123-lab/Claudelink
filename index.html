@@ -755,6 +755,8 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="row"><div>
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">🔄 ซิงค์ตอนนี้ (ดึง + ส่ง)</button>
       <button class="btn btn-out btn-sm" id="btnCompareDevice" type="button">เทียบข้อมูลเครื่องกับคลาวด์ (ไม่ Push)</button>
+<button class="btn btn-out btn-sm" type="button" id="btnGasReadOnlyDiagnostics" onclick="gasReadOnlyDiagnostics()">ตรวจ Sync (อ่านอย่างเดียว)</button>
+<textarea id="gasReadOnlyDiagnosticsReport" class="inp" rows="9" readonly hidden aria-label="ผลตรวจ Sync" style="width:100%;margin-top:8px;font-family:monospace"></textarea>
       <div id="gasComparePanel" hidden style="width:100%;margin:8px 0"><label for="gasCompareOutput">ผลเทียบข้อมูล (แตะค้างเพื่อคัดลอก)</label><textarea id="gasCompareOutput" readonly rows="8" style="width:100%;box-sizing:border-box;font-size:16px"></textarea></div>
       <button class="btn btn-out btn-sm" id="btnTL074Reset" type="button">♻️ ดึง TL074 ที่ซ่อมแล้ว (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
@@ -2831,6 +2833,35 @@ function gasShowPushBlock(issues){
   const first=gasPushReport(issues.slice(0,1))[0];
   return 'ไม่ Push: '+first+(issues.length>1?' · ดูผลทั้งหมดในตั้งค่า':'');
 }
+
+// Read-only diagnostic. No write request or storage mutation originates here.
+let gasDiagnosticLastAttempt=null;
+function gasDiagnosticFields(d){
+  const safe=v=>typeof v==='string'&&/^[A-Za-z0-9._-]{1,100}$/.test(v)?v:null;
+  return {ok:d&&typeof d.ok==='boolean'?d.ok:null,
+    code:safe(d&&d.code), ownerProtocol:d&&Number.isInteger(d.ownerProtocol)?d.ownerProtocol:null,
+    lastOwnerWrite:safe(d&&d.lastOwnerWrite),
+    recoveredFromBackup:d&&typeof d.recoveredFromBackup==='boolean'?d.recoveredFromBackup:null};
+}
+async function gasReadOnlyDiagnostics(){
+  const button=document.getElementById('btnGasReadOnlyDiagnostics');
+  const output=document.getElementById('gasReadOnlyDiagnosticsReport');
+  const attempt=gasDiagnosticLastAttempt;
+  const report={expectedProtocol:GAS_PROTOCOL, attemptedWriteId:attempt?attempt.writeId:null,
+    lastVerification:attempt?attempt.reply:null,
+    postResult:'Not readable with no-cors', matchesAttempt:null};
+  button.disabled=true; output.hidden=false; output.value='Reading cloud status...';
+  try{
+    const d=await jsonpSync({action:'syncpull',t:Date.now()});
+    report.cloud=gasDiagnosticFields(d);
+    if(attempt&&report.cloud.ok===true&&report.cloud.lastOwnerWrite!==null)
+      report.matchesAttempt=report.cloud.lastOwnerWrite===attempt.writeId;
+  }catch(e){
+    report.cloud={ok:null,code:gasDiagnosticFields(e).code||'READ_REQUEST_FAILED'};
+  }finally{
+    output.value=JSON.stringify(report,null,2); button.disabled=false;
+  }
+}
 async function gsSyncPush(silent,replace){
   if(!gsReady()||!gasCanPush||gasPullBusy||gasRepairBusy||_syncBusy||replace)return;
   _syncBusy=true;
@@ -2839,7 +2870,7 @@ async function gsSyncPush(silent,replace){
     if(!list.length){syncStatus('ไม่มีพนักงานที่มีรหัสพร้อมส่ง',silent);return;}
     const issues=gasPushIssues(list);
     if(issues.length){syncStatus(gasShowPushBlock(issues),silent);return;}
-    const writeId=uid();await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
+    const writeId=uid();gasDiagnosticLastAttempt={writeId,reply:null};await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
     // Web App may expose the previous read immediately after a no-cors POST.
     // Retry ONLY read-only confirmation for this writeId; never send another push.
     let d=null, lastVerifyError=null;
@@ -2850,6 +2881,7 @@ async function gsSyncPush(silent,replace){
         if(d&&d.ok&&d.ownerProtocol===GAS_PROTOCOL&&d.lastOwnerWrite===writeId)break;
       }catch(err){lastVerifyError=err;}
     }
+    gasDiagnosticLastAttempt.reply=gasDiagnosticFields(d);
     if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId){
       throw Error('ยังยืนยันการบันทึกไม่ได้: ระบบยังไม่พบ writeId ล่าสุดบนคลาวด์ กรุณาตรวจ Apps Script ก่อนส่งซ้ำ'+(lastVerifyError?' ('+lastVerifyError.message+')':''));
     }
