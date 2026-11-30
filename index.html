@@ -576,11 +576,11 @@ table.led tr.tot td{border-top-width:.63pt!important;border-bottom-width:.63pt!i
 table.led tr.thin2 td{border-bottom-width:.57pt!important}
 table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom-width:.13px!important}
 /* 3) ตัวอักษรในตารางใหญ่ขึ้นอีก ~10% · ความกว้างตารางเท่าเดิม */
-.a4.ledger-excel table.led{font-size:8.4pt!important}
-.a4.ledger-excel table.led th{font-size:8pt!important}
-.a4.ledger-excel table.led td{font-size:8.3pt!important;line-height:1.02!important;padding-left:.45mm!important;padding-right:.45mm!important}
-.a4.ledger-excel table.led td.sum-c,.a4.ledger-excel table.led td.sum-bal{font-size:8.2pt!important}
-.a4.ledger-excel table.led td.plate{font-size:8.1pt!important}
+.a4.ledger-excel table.led{font-size:7.56pt!important}
+.a4.ledger-excel table.led th{font-size:7.2pt!important}
+.a4.ledger-excel table.led td{font-size:7.47pt!important;line-height:1.02!important;padding-left:.45mm!important;padding-right:.45mm!important}
+.a4.ledger-excel table.led td.sum-c,.a4.ledger-excel table.led td.sum-bal{font-size:7.38pt!important}
+.a4.ledger-excel table.led td.plate{font-size:7.29pt!important}
 
 /* ===== TOT-NORMAL: แถวสุดท้าย (Total) ตัวหนังสือปกติ ===== */
 .a4.ledger-excel table.led tr.tot td,table.led tr.tot td{font-weight:400!important}
@@ -1429,13 +1429,33 @@ function saveMonths(){return saveDB();}
 function saveCur(){return saveDB();}
 
 async function switchEmp(id){ if(id===activeSelection)return;const found=gasMenu(employees).find(e=>gasSelection(e)===id);if(!found){render();return;} syncActiveBack(); activateEmp(found);render();await kvSet('db',{v:2,employees,activeEmpId,activeSelection,gset}); }
-async function addEmp(){
-  syncActiveBack();
-  const prof={name:'พนักงานใหม่',code:'',zone:(employees[0]&&employees[0].prof.zone)||'',plate:'',fix:10000,fixDate:'',docNo:1};
+function addEmp(){ openProfile(true); }
+async function saveNewEmployee(next){
+  const val=id=>String($(id).value||'').trim();
+  const name=val('pName');
+  if(!name){toast('กรุณากรอกชื่อพนักงาน');return;}
+  if(!next||gasInactive(next)||employees.some(e=>gasOwner(e)===next)){
+    toast('รหัสพนักงานไม่ถูกต้องหรือซ้ำ');return;
+  }
+  const optional=id=>val(id)===''?null:(parseFloat(val(id))||0);
+  const prof={name,code:next,zone:val('pZone'),plate:val('pPlate'),fix:parseFloat(val('pFix'))||0,fixDate:val('pFixDate'),docNo:parseInt(val('pDoc'),10)||1,customerDistances:collectCD()};
   const nm={id:uid(),label:defaultMonthLabel(),createdAt:Date.now(),archived:false,
-    head:{balDate:'',balAmount:0,reimbDate:'',reimbAmount:0},entries:[]};
-  const emp={id:uid(),prof,months:{[nm.id]:nm},order:[nm.id],curMonth:nm.id};
-  employees.push(emp); activateEmp(emp); await kvSet('db',{v:2,employees,activeEmpId,activeSelection,gset}); render(); openProfile();
+    head:{balDate:val('pBalDate'),balAmount:parseFloat(val('pBalAmount'))||0,reimbDate:val('pReimbDate'),reimbAmount:optional('pReimbAmount'),totalAmount:optional('pTotalAmount')},entries:[]};
+  const emp={id:uid(),prof,months:{[nm.id]:nm},order:[nm.id],curMonth:nm.id,updatedAt:Date.now()};
+  const button=$('pSave');button.disabled=true;
+  try{
+    const db=await db();
+    const nextEmployees=[...employees,emp];
+    await new Promise((resolve,reject)=>{
+      const trx=db.transaction('kv','readwrite');
+      trx.oncomplete=resolve;
+      trx.onabort=()=>reject(trx.error||new Error('Employee save aborted'));
+      trx.objectStore('kv').put({v:2,employees:nextEmployees,activeEmpId:emp.id,activeSelection:gasSelection(emp),gset},'db');
+    });
+    employees.push(emp);activateEmp(emp);profileFormAdding=false;
+    $('profileModal').classList.remove('open');render();
+  }catch(error){console.error('Gasoline employee save failed',error);toast('บันทึกพนักงานไม่สำเร็จ');}
+  finally{button.disabled=false;}
 }
 
 /* ---- chronological month order (for live reconciliation chain) ---- */
@@ -1723,9 +1743,9 @@ function updateCDCount(){
   const count=[...document.querySelectorAll('#customerDistanceRows .customer-distance-row')].filter(row=>row.querySelector('.cdc').value.trim()).length;
   el.textContent=count+' รายการ';
 }
-function renderCD(){
+function renderCD(rows=cList()){
   const host=$('customerDistanceRows');host.innerHTML='';
-  const rows=cList();(rows.length?rows:[{}]).forEach(addCD);updateCDCount();
+  (rows.length?rows:[{}]).forEach(addCD);updateCDCount();
 }
 function collectCD(){
   const rows=[...document.querySelectorAll('#customerDistanceRows>div')];
@@ -1779,17 +1799,25 @@ async function bulkCustomers(){
 }
 $('btnAddCustomerDistance').onclick=()=>addCD();$('fabImportCustomers').onclick=()=>{closeFabMenu();$('pBulkCustomers').value='';$('bulkCustomerModal').classList.add('open');setTimeout(()=>$('pBulkCustomers').focus(),50)};$('bulkClose').onclick=()=> $('bulkCustomerModal').classList.remove('open');$('btnApplyBulkCustomers').onclick=bulkCustomers;
 /* ---------------- Profile modal ---------------- */
-function openProfile(){
+let profileFormAdding=false;
+function openProfile(adding=false){
+  if($('pSave').disabled)return;
+  profileFormAdding=adding===true;
   $('pCompany').value=profile.company;$('pName').value=profile.name;$('pCode').value=profile.code;
   $('pZone').value=profile.zone;$('pPlate').value=profile.plate;$('pCur').value=profile.currency;
   $('pFix').value=profile.fix;$('pFixDate').value=profile.fixDate||'';$('pDoc').value=profile.docNo;
   $('pApprove').value=profile.approve;$('pVerify').value=profile.verify;
-  $('pExportUrl').value=profile.exportUrl||'';$('pSyncToken').value=localStorage.getItem('gasoline_sync_token')||'';cList();renderCD();
-  const h=cur.head||{};
+  $('pExportUrl').value=profile.exportUrl||'';$('pSyncToken').value=localStorage.getItem('gasoline_sync_token')||'';renderCD(profileFormAdding?[]:undefined);
+  const h=profileFormAdding?{}:((cur&&cur.head)||{});
   $('pBalDate').value=h.balDate||'';$('pBalAmount').value=(h.balAmount||h.balAmount===0)?h.balAmount:'';
   $('pReimbDate').value=h.reimbDate||'';
   $('pReimbAmount').value=(h.reimbAmount!=null&&h.reimbAmount!=='')?h.reimbAmount:'';
   $('pTotalAmount').value=(h.totalAmount!=null&&h.totalAmount!=='')?h.totalAmount:'';
+  for(const id of ['pCompany','pCur','pApprove','pVerify','pExportUrl','pSyncToken'])$(id).disabled=profileFormAdding;
+  if(profileFormAdding){
+    for(const id of ['pName','pCode','pPlate','pFixDate'])$(id).value='';
+    $('pFix').value=10000;$('pDoc').value=1;
+  }
   $('profileModal').classList.add('open');
 }
 $('btnProfile').addEventListener('click',()=>{closeFabMenu();openProfile();});
@@ -1824,6 +1852,8 @@ $('restoreInput').addEventListener('change',async e=>{
   }catch(err){alert('กู้คืนไม่สำเร็จ: '+(err.message||err));}
 });
 $('pSave').addEventListener('click',async()=>{
+  if(!$('profileModal').classList.contains('open')||$('pSave').disabled)return;
+  if(profileFormAdding)return saveNewEmployee(gasCode($('pCode').value));
   const next=gasCode($('pCode').value),current=gasCode(profile.code);
   const owner=employees.find(e=>gasSelection(e)===activeSelection);
   if(!owner){toast('ไม่พบโปรไฟล์ที่กำลังแก้ไข กรุณาเลือกพนักงานอีกครั้ง');return;}
