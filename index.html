@@ -2840,8 +2840,19 @@ async function gsSyncPush(silent,replace){
     const issues=gasPushIssues(list);
     if(issues.length){syncStatus(gasShowPushBlock(issues),silent);return;}
     const writeId=uid();await gasPost({action:'syncpush',replace:false,employees:list,gset,writeId});
-    const d=await jsonpSync({action:'syncpull',t:Date.now()});
-    if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId)throw Error('ยังยืนยันการบันทึกไม่ได้');
+    // Web App may expose the previous read immediately after a no-cors POST.
+    // Retry ONLY read-only confirmation for this writeId; never send another push.
+    let d=null, lastVerifyError=null;
+    for(let attempt=0;attempt<5;attempt++){
+      if(attempt)await new Promise(resolve=>setTimeout(resolve,600*attempt));
+      try{
+        d=await jsonpSync({action:'syncpull',t:Date.now(),verifyWriteId:writeId},{timeoutMs:30000});
+        if(d&&d.ok&&d.ownerProtocol===GAS_PROTOCOL&&d.lastOwnerWrite===writeId)break;
+      }catch(err){lastVerifyError=err;}
+    }
+    if(!d||!d.ok||d.ownerProtocol!==GAS_PROTOCOL||d.lastOwnerWrite!==writeId){
+      throw Error('ยังยืนยันการบันทึกไม่ได้: ระบบยังไม่พบ writeId ล่าสุดบนคลาวด์ กรุณาตรวจ Apps Script ก่อนส่งซ้ำ'+(lastVerifyError?' ('+lastVerifyError.message+')':''));
+    }
     let pending=0;
     for(const r of await rcptAll()){
       if(r.synced||!r.blob)continue;
