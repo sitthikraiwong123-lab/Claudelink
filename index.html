@@ -753,7 +753,7 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="row"><div><label>ลิงก์ Google Sheet (Apps Script /exec) — สำหรับส่งออก/ซิงค์</label><input id="pExportUrl" placeholder="https://script.google.com/macros/s/.../exec"></div></div>
     <div class="row"><div><label>รหัสซิงค์ (SYNC_SECRET) — บันทึกเฉพาะอุปกรณ์นี้</label><input id="pSyncToken" type="password" autocomplete="off" placeholder="กรอกค่าเดียวกับ Script Property: SYNC_SECRET"></div></div>
     <div class="row"><div>
-      <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่เดือนปัจจุบัน</button>
+      <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่ของเดือนที่เลือก</button>
 <button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
 <textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
       <button class="btn btn-out btn-sm" id="btnPullNow" type="button">🔄 ดึงข้อมูลจากคลาวด์ (ไม่ Push)</button>
@@ -2845,36 +2845,72 @@ async function gasAppendSelectedMonth(){
   if(!gsReady()||gasPullBusy||gasRepairBusy||_syncBusy)return;
   const emp=employees.find(e=>gasSelection(e)===activeSelection),m=cur;
   if(!emp||!m||m.archived||!gasOwner(emp))return;
-  const period=nowMonthKey(), selection=activeSelection;
-  if(labelMonthKey(m)!==period||!emp.id||!m.id||gasInactive(gasOwner(emp))||employees.filter(e=>gasOwner(e)===gasOwner(emp)).length!==1){
-    syncStatus('Cannot verify a unique active employee and current month. No Push.',false);return;
+  const period=labelMonthKey(m), selection=activeSelection;
+  if(!period||!emp.id||!m.id||gasInactive(gasOwner(emp))||employees.filter(e=>gasOwner(e)===gasOwner(emp)).length!==1){
+    syncStatus('Cannot verify a unique active employee and selected month. No Push.',false);return;
   }
   const q={code:gasOwner(emp),empId:emp.id,mid:m.id}, label=m.label;
   _syncBusy=true;
   try{
     const p=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});
-    if(!p||!p.ok||p.ownerProtocol!==GAS_PROTOCOL||!p.revision||!p.month||p.month.id!==q.mid||labelMonthKey(p.month)!==period||!Array.isArray(p.month.entries))throw Error('เดือนที่เลือกยังยืนยันเจ้าของไม่ได้'+(p&&p.reason?' ['+p.reason+']':p&&p.code?' ['+p.code+']':' [Apps Script ยังเป็นเวอร์ชันเก่า]')+' · ไม่ Push');
+    if(!p||!p.ok||p.ownerProtocol!==GAS_PROTOCOL||p.selectedReceiptVersion!==1||!p.revision||!p.month||p.month.id!==q.mid||labelMonthKey(p.month)!==period||!Array.isArray(p.month.entries))throw Error('เดือนที่เลือกยังยืนยันเจ้าของไม่ได้'+(p&&p.reason?' ['+p.reason+']':p&&p.code?' ['+p.code+']':' [Apps Script ยังเป็นเวอร์ชันเก่า]')+' · ไม่ Push');
     const existing=new Map(p.month.entries.filter(Boolean).map(r=>[r.id,r]));
     const local=activeEntries(m.entries);
     const sig=r=>JSON.stringify([r.date,r.refInv,r.amount,r.plate,r.vendor,r.desc,r.customer,r.docNo,r.distance,r.receiptIds||[]]);
     const differing=local.filter(r=>existing.has(r.id)&&sig(r)!==sig(existing.get(r.id))).length;
-    const rows=local.filter(r=>!existing.has(r.id)&&/^\d{4}-\d{2}-\d{2}$/.test(String(r.date||''))&&String(r.date).slice(0,7)===period&&String(r.refInv||'').trim()&&!(r.receiptIds||[]).length&&Number(r.amount)>0).map(r=>({...r,receiptIds:[]}));
+    const rows=local.filter(r=>!existing.has(r.id)&&/^\d{4}-\d{2}-\d{2}$/.test(String(r.date||''))&&String(r.date).slice(0,7)===period&&String(r.refInv||'').trim()&&Number(r.amount)>0).map(r=>({...r,receiptIds:[...(r.receiptIds||[])]}));
     const held=local.filter(r=>!existing.has(r.id)).length-rows.length;
     const deleted=(m.entries||[]).some(r=>r&&Number(r.deletedAt)>0&&existing.has(r.id)&&!(Number(existing.get(r.id).deletedAt)>0));
-    if(!rows.length){syncStatus((differing||held||deleted?'ไม่มีรายการใหม่ที่ส่งได้ · ยังไม่ส่งรายการแก้ไข ลบ หรือรายการที่มีใบเสร็จ':'ไม่มีรายการใหม่ให้ส่งสำหรับ '+q.code+' / '+label)+' · ไม่ Push',false);return;}
+    const same=local.filter(r=>existing.has(r.id)&&!(Number(existing.get(r.id).deletedAt)>0)&&sig(r)===sig(existing.get(r.id))&&String(r.date||'').slice(0,7)===period);
+    const files=[];
+    function stillSelected(){return activeSelection===selection&&cur===m&&!m.archived&&labelMonthKey(m)===period&&sameEndpoint===String(profile.exportUrl||'');}
+    const sameEndpoint=String(profile.exportUrl||'');
+    const fileOK=f=>f&&f.blob&&f.blob.size>0&&f.blob.size<=8*1024*1024&&['image/jpeg','image/png','image/webp','application/pdf'].includes(f.mime);
+    for(const row of [...rows,...same])for(const id of row.receiptIds||[]){
+      const ref=gasQuery(q.code,q.mid,row.id,id);
+      if(!gasMatchRef(employees,ref)){throw Error(`Receipt ownership conflict: ${row.refInv} (${id}). No Push.`);}
+      if(!stillSelected())throw Error('Selection changed. No Push.');
+      if(existing.has(row.id)){
+        const v=await jsonpSync({action:'getrcptscoped',...ref,t:Date.now()});
+        if(v&&v.ok&&v.b64&&Object.keys(ref).every(k=>v[k]===ref[k]))continue;
+        if(!v||v.code!=='RECEIPT_MISSING')throw Error(`Cloud receipt cannot be verified: ${row.refInv} (${id}). No Push.`);
+      }
+      const key=gasCacheKey(ref), cached=await kvGet(key), raw=cached&&cached.blob?cached:await rcptGet(id);
+      if(!fileOK(raw)||raw.id!==id||raw.ownerCode!==q.code||raw.monthId!==q.mid||raw.entryId!==row.id||(raw.scopeKey&&raw.scopeKey!==key)){
+        throw Error(`Missing or unverified receipt on this device: ${row.refInv} (${id}). No Push.`);
+      }
+      files.push({ref,raw});
+    }
+    if(!rows.length&&!files.length){syncStatus((differing||held||deleted?'No new rows or receipts can be sent. Existing edits and deletions are not sent.':'No new rows or receipts for '+q.code+' / '+label)+ ' - No Push',false);return;}
     if(employees.some(e=>Object.entries(e.months||{}).some(([mid,x])=>(e!==emp||mid!==m.id)&&(x.entries||[]).some(a=>rows.some(r=>r.id===a.id||(r.date===a.date&&String(r.refInv).trim().toUpperCase()===String(a.refInv||'').trim().toUpperCase()))))))throw Error('พบรายการใหม่ซ้ำกับข้อมูลในเครื่อง · ไม่ Push');
     const preview=rows.slice(0,10).map(r=>r.date+' / '+r.refInv+' / '+Number(r.amount).toFixed(2)).join('\n');
-    if(!confirm('ส่งเฉพาะรายการใหม่ '+rows.length+' รายการของ '+q.code+' / '+label+'?\n'+preview+(rows.length>10?'\n…':'')+'\n\nไม่ทับรายการเดิม ไม่ส่งใบเสร็จ และไม่แก้แท็บรายงาน'))return;
-    if(activeSelection!==selection||cur!==m||m.archived||nowMonthKey()!==period){syncStatus('Selection changed. No Push.',false);return;}
-    const writeId=uid();await gasPost({action:'gasappendmonth' ,...q,rows,revision:p.revision,writeId});
-    for(let i=0;i<3;i++){
-      const v=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});
-      if(v&&v.ok&&v.writeId===writeId&&rows.every(r=>v.month.entries.some(a=>a.id===r.id&&sig(a)===sig(r)))){
-        syncStatus('บันทึกใน _sync แล้ว '+rows.length+' รายการ · '+q.code+' / '+label+' · ไม่ทับรายการเดิม',false);return;
+    if(!confirm(`Send ${rows.length} new rows and ${files.length} receipt files for ${q.code} / ${label}?\n${preview}\nExisting rows are not overwritten.`))return;
+    if(!stillSelected())throw Error('Selection changed. No Push.');
+    if(rows.length){
+      const writeId=uid();
+      await gasPost({action:'gasappendmonth',...q,rows,revision:p.revision,writeId,selectedReceiptVersion:1});
+      let verified=false;
+      for(let i=0;i<3;i++){
+        if(!stillSelected())throw Error('Selection changed. Check cloud before retrying.');
+        const v=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});
+        if(v&&v.ok&&v.ownerProtocol===GAS_PROTOCOL&&v.month&&v.month.id===q.mid&&Array.isArray(v.month.entries)&&rows.every(r=>v.month.entries.some(a=>a&&a.id===r.id&&!(Number(a.deletedAt)>0)&&sig(a)===sig(r)))){verified=true;break;}
+        if(i<2)await new Promise(r=>setTimeout(r,700));
       }
-      if(i<2)await new Promise(r=>setTimeout(r,700));
+      if(!verified)throw Error('Cloud did not confirm the new rows. No receipt files were sent. Check cloud before retrying.');
     }
-    throw Error('ยังยืนยันผลไม่ได้: อาจมีรายการซ้ำหรือข้อมูลคลาวด์เปลี่ยน ให้ตรวจรายการก่อนลองใหม่');
+    let uploaded=0;
+    for(const {ref,raw} of files){
+      if(!stillSelected())break;
+      try{
+        const b64=await blobToB64(raw.blob);
+        if(!stillSelected())break;
+        await gasPost({action:'uploadrcptscoped',...ref,mime:raw.mime,b64,selectedReceiptVersion:1});
+        if(!stillSelected())break;
+        const v=await jsonpSync({action:'getrcptscoped',...ref,t:Date.now()});
+        if(v&&v.ok&&v.b64===b64&&v.mime===raw.mime&&Object.keys(ref).every(k=>v[k]===ref[k]))uploaded++;
+      }catch(_){/* Keep the local file; retry only missing files next time. */}
+    }
+    syncStatus(`${q.code} / ${label}: ${rows.length} new rows confirmed in _sync; receipts verified ${uploaded}/${files.length}`+(uploaded<files.length?' - some files not confirmed; check before retrying':'')+(held||differing||deleted?' - existing edits, deletions, or invalid rows were not sent':''),false);
   }catch(e){syncStatus(e.message||'ยังยืนยันการส่งไม่ได้',false);}finally{_syncBusy=false;}
 }
 
@@ -2894,8 +2930,7 @@ async function gasHealStaleMonth(){
 async function gsSyncNow(){
   if(!_ready||gasPullBusy||_syncBusy||gasRepairBusy)return;
   if(!gsReady()){syncStatus('Configure the Apps Script URL before sending.',false);return;}
-  try{if(await gasHealStaleMonth())return;}catch(_){}
-  if(!cur||cur.archived||labelMonthKey(cur)!==nowMonthKey()){syncStatus('เลือกเดือนปัจจุบันที่ยังเปิดอยู่ · ไม่ Push',false);return;}
+  if(!cur||cur.archived||!labelMonthKey(cur)){syncStatus('Select a valid open month. No Push.',false);return;}
   return gasAppendSelectedMonth();
 }
 async function gasRepairDialog(){
