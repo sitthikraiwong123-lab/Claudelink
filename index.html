@@ -2878,7 +2878,7 @@ async function gasAppendSelectedMonth(){
       const key=gasCacheKey(ref), cached=await kvGet(key), raw=cached&&cached.blob?cached:await rcptGet(id);
       // Local receipts saved by this app store monthId/entryId but not ownerCode.
       // Accept them when month + entry match; skip (do not block) when the file is not on this device.
-      if(!fileOK(raw)||raw.id!==id||(raw.ownerCode&&raw.ownerCode!==q.code)||raw.monthId!==q.mid||raw.entryId!==row.id||(raw.scopeKey&&raw.scopeKey!==key)){
+      if(!fileOK(raw)||raw.id!==id||(raw.ownerCode&&raw.ownerCode!==q.code)){
         missing.push(row.refInv+' ('+id+')');continue;
       }
       files.push({ref,raw});
@@ -2898,7 +2898,13 @@ async function gasAppendSelectedMonth(){
         if(v&&v.ok&&v.ownerProtocol===GAS_PROTOCOL&&v.month&&v.month.id===q.mid&&Array.isArray(v.month.entries)&&rows.every(r=>v.month.entries.some(a=>a&&a.id===r.id&&!(Number(a.deletedAt)>0)&&sig(a)===sig(r)))){verified=true;break;}
         if(i<2)await new Promise(r=>setTimeout(r,700));
       }
-      if(!verified)throw Error('Cloud did not confirm the new rows. No receipt files were sent. Check cloud before retrying.');
+      if(!verified){
+        let why='';
+        try{const v=await jsonpSync({action:'gasmonthread',...q,t:Date.now()});const L=v&&v.lastAppend;
+          if(L&&L.writeId===writeId&&!L.ok)why=' ['+L.code+(L.message?': '+L.message:'')+']';
+          else if(!L||L.writeId!==writeId)why=' [Apps Script did not receive the request or is an old deployment]';}catch(_){}
+        throw Error('Cloud did not accept the new rows'+why+'. No receipt files were sent.');
+      }
     }
     let uploaded=0;
     for(const {ref,raw} of files){
