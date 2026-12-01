@@ -2862,7 +2862,7 @@ async function gasAppendSelectedMonth(){
     const held=local.filter(r=>!existing.has(r.id)).length-rows.length;
     const deleted=(m.entries||[]).some(r=>r&&Number(r.deletedAt)>0&&existing.has(r.id)&&!(Number(existing.get(r.id).deletedAt)>0));
     const same=local.filter(r=>existing.has(r.id)&&!(Number(existing.get(r.id).deletedAt)>0)&&sig(r)===sig(existing.get(r.id))&&String(r.date||'').slice(0,7)===period);
-    const files=[];
+    const files=[],missing=[];
     function stillSelected(){return activeSelection===selection&&cur===m&&!m.archived&&labelMonthKey(m)===period&&sameEndpoint===String(profile.exportUrl||'');}
     const sameEndpoint=String(profile.exportUrl||'');
     const fileOK=f=>f&&f.blob&&f.blob.size>0&&f.blob.size<=8*1024*1024&&['image/jpeg','image/png','image/webp','application/pdf'].includes(f.mime);
@@ -2876,15 +2876,17 @@ async function gasAppendSelectedMonth(){
         if(!v||v.code!=='RECEIPT_MISSING')throw Error(`Cloud receipt cannot be verified: ${row.refInv} (${id}). No Push.`);
       }
       const key=gasCacheKey(ref), cached=await kvGet(key), raw=cached&&cached.blob?cached:await rcptGet(id);
-      if(!fileOK(raw)||raw.id!==id||raw.ownerCode!==q.code||raw.monthId!==q.mid||raw.entryId!==row.id||(raw.scopeKey&&raw.scopeKey!==key)){
-        throw Error(`Missing or unverified receipt on this device: ${row.refInv} (${id}). No Push.`);
+      // Local receipts saved by this app store monthId/entryId but not ownerCode.
+      // Accept them when month + entry match; skip (do not block) when the file is not on this device.
+      if(!fileOK(raw)||raw.id!==id||(raw.ownerCode&&raw.ownerCode!==q.code)||raw.monthId!==q.mid||raw.entryId!==row.id||(raw.scopeKey&&raw.scopeKey!==key)){
+        missing.push(row.refInv+' ('+id+')');continue;
       }
       files.push({ref,raw});
     }
-    if(!rows.length&&!files.length){syncStatus((differing||held||deleted?'No new rows or receipts can be sent. Existing edits and deletions are not sent.':'No new rows or receipts for '+q.code+' / '+label)+ ' - No Push',false);return;}
+    if(!rows.length&&!files.length){syncStatus((missing.length?missing.length+' receipt files are not on this device. ':'')+(differing||held||deleted?'No new rows or receipts can be sent. Existing edits and deletions are not sent.':'No new rows or receipts for '+q.code+' / '+label)+ ' - No Push',false);return;}
     if(employees.some(e=>Object.entries(e.months||{}).some(([mid,x])=>(e!==emp||mid!==m.id)&&(x.entries||[]).some(a=>rows.some(r=>r.id===a.id||(r.date===a.date&&String(r.refInv).trim().toUpperCase()===String(a.refInv||'').trim().toUpperCase()))))))throw Error('พบรายการใหม่ซ้ำกับข้อมูลในเครื่อง · ไม่ Push');
     const preview=rows.slice(0,10).map(r=>r.date+' / '+r.refInv+' / '+Number(r.amount).toFixed(2)).join('\n');
-    if(!confirm(`Send ${rows.length} new rows and ${files.length} receipt files for ${q.code} / ${label}?\n${preview}\nExisting rows are not overwritten.`))return;
+    if(!confirm(`Send ${rows.length} new rows and ${files.length} receipt files for ${q.code} / ${label}?\n${preview}`+(missing.length?`\n${missing.length} receipt files are not on this device and will be skipped. Send them later from the device that has them.`:'')+`\nExisting rows are not overwritten.`))return;
     if(!stillSelected())throw Error('Selection changed. No Push.');
     if(rows.length){
       const writeId=uid();
@@ -2910,7 +2912,7 @@ async function gasAppendSelectedMonth(){
         if(v&&v.ok&&v.b64===b64&&v.mime===raw.mime&&Object.keys(ref).every(k=>v[k]===ref[k]))uploaded++;
       }catch(_){/* Keep the local file; retry only missing files next time. */}
     }
-    syncStatus(`${q.code} / ${label}: ${rows.length} new rows confirmed in _sync; receipts verified ${uploaded}/${files.length}`+(uploaded<files.length?' - some files not confirmed; check before retrying':'')+(held||differing||deleted?' - existing edits, deletions, or invalid rows were not sent':''),false);
+    syncStatus(`${q.code} / ${label}: ${rows.length} new rows confirmed in _sync; receipts verified ${uploaded}/${files.length}`+(uploaded<files.length?' - some files not confirmed; check before retrying':'')+(missing.length?' - '+missing.length+' receipt files not on this device (send from the device that has them)':'')+(held||differing||deleted?' - existing edits, deletions, or invalid rows were not sent':''),false);
   }catch(e){syncStatus(e.message||'ยังยืนยันการส่งไม่ได้',false);}finally{_syncBusy=false;}
 }
 
