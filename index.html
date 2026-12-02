@@ -672,6 +672,7 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
     <div class="card-h"><h3>ส่งออกขึ้น Google Sheet</h3></div>
     <div class="card-b">
       <div class="hint" style="margin-top:0">ส่งทุกเดือนของพนักงานคนนี้ขึ้น Google Sheet รวมเป็น "แท็บเดียวต่อพนักงาน" (เขียนทับทั้งแท็บทุกครั้ง ค่าหัวตารางคำนวณสดเสมอ) · ส่งทางเดียว ไม่ดึงกลับ</div>
+      <button class="btn btn-out btn-sm" id="btnSelectedCsv" type="button">ดาวน์โหลด CSV เดือนที่เลือก (ไม่ Push)</button>
       <button class="btn btn-blue btn-sm" id="btnExportSheet" style="margin-top:11px">📤 ส่งออกพนักงานนี้ขึ้น Google Sheet</button>
       <div class="hint" id="exportHint" style="margin-top:8px">ใส่ลิงก์ Apps Script (/exec) ได้ในปุ่ม ⚙︎ ตั้งค่า</div>
     </div>
@@ -756,7 +757,7 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่ของเดือนที่เลือก</button>
 <button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
 <textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
-      <button class="btn btn-out btn-sm" id="btnPullTL074Only" type="button">ดึงเฉพาะ TL074 / November26 (ไม่ Push)</button>
+      <button class="btn btn-out btn-sm" id="btnPullSelectedOnly" type="button">ดึงเฉพาะเดือนที่เลือก (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnPullNow" type="button">🔄 ดึงข้อมูลจากคลาวด์ (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
@@ -2494,8 +2495,7 @@ function empTabName(){
   return code?(nm+' ('+code+')'):nm;
 }
 async function gsExport(){
-  if(!gasPullVerified&&gsReady()){toast('กำลังตรวจข้อมูลกับคลาวด์ก่อน Export…');await gsSyncPull(true);}
-  if(!gasPullVerified||gasInactive(profile.code)){toast('ยังไม่อนุญาต Export: ดึงข้อมูลจากคลาวด์ไม่ผ่าน · กด 🔄 ดึงข้อมูลจากคลาวด์ ในตั้งค่า');return;}
+  if(!gasPullVerified||gasInactive(profile.code)){toast('ยังไม่ส่งเข้า Google Sheet: ยังตรวจข้อมูล Cloud ไม่ผ่าน · ใช้ PDF หรือดาวน์โหลด CSV เดือนที่เลือกได้');return;}
   const url=(profile.exportUrl||'').trim();
   if(!url || url.indexOf('http')!==0){ toast('⚠️ ใส่ลิงก์ Apps Script ในตั้งค่า (⚙︎) ก่อน'); openProfile(); return; }
   // ส่งทุกเดือนของพนักงานคนนี้ เรียงตามปฏิทิน (ชีตจะเขียนทับทั้งแท็บ → สะท้อนค่าคำนวณสดเสมอ)
@@ -2974,82 +2974,90 @@ async function gsSyncPush(silent,replace){
 
 
 
-// Scoped recovery for the audited TL074 month. Never call the global merge or POST.
-const GAS_TL074_MONTH = 'mw483eub03wv0l';
-function gasTL074Rows(payload){
-  const month=payload&&payload.month;
-  if(!payload||!payload.ok||payload.ownerProtocol!==GAS_PROTOCOL||!month||month.archived||
-     month.id!==GAS_TL074_MONTH||labelMonthKey(month)!=='2026-11'||!Array.isArray(month.entries)){
-    const reason=String((payload&&(payload.reason||payload.code))||'SCOPE_NOT_VERIFIED');
-    throw Error('Cloud rejected TL074 / November26 ['+(/^[A-Z0-9_]{1,60}$/.test(reason)?reason:'SCOPE_NOT_VERIFIED')+']');
+// Read one Cloud month and fill only an empty month on this device.
+function gasReadSelectedRows(response,mid,period){
+  const m=response&&response.month;
+  if(!response||!response.ok||response.ownerProtocol!==GAS_PROTOCOL||!m||m.id!==mid||m.archived||labelMonthKey(m)!==period||!Array.isArray(m.entries)){
+    const reason=String((response&&(response.reason||response.code))||'SCOPE_NOT_VERIFIED');
+    throw Error('Cannot verify selected Cloud month ['+(/^[A-Z0-9_]{1,60}$/.test(reason)?reason:'SCOPE_NOT_VERIFIED')+']. No changes.');
   }
-  const expected=new Map([['4978',['2026-11-03',2500]],['9328',['2026-11-18',2000]],['5269',['2026-11-25',1000]],['5301',['2026-11-27',1500]]]);
-  const rows=activeEntries(month.entries), ids=new Set();
-  if(rows.length!==expected.size)throw Error('Cloud does not match the audited 4 rows. Nothing saved.');
-  for(const row of rows){
-    const ref=String(row.refInv||'').trim(), match=expected.get(ref);
-    if(!match||row.date!==match[0]||Number(row.amount)!==match[1]||typeof row.id!=='string'||!row.id.trim()||ids.has(row.id)||
-       (row.receiptIds!=null&&(!Array.isArray(row.receiptIds)||row.receiptIds.some(id=>typeof id!=='string'||!id.trim()))))
-      throw Error('Cloud row differs from the audit. Nothing saved.');
-    expected.delete(ref);ids.add(row.id);
+  const rows=activeEntries(m.entries), ids=new Set(), files=new Set();
+  for(const r of rows){
+    if(typeof r.id!=='string'||!r.id.trim()||ids.has(r.id)||!/^\d{4}-\d{2}-\d{2}$/.test(String(r.date||''))||String(r.date).slice(0,7)!==period||r.amount==null||r.amount===''||!Number.isFinite(Number(r.amount)))throw Error('Invalid or duplicate Cloud row. No changes.');
+    ids.add(r.id);
+    if(r.receiptIds!=null&&!Array.isArray(r.receiptIds))throw Error('Invalid receipt references. No changes.');
+    for(const id of r.receiptIds||[]){if(typeof id!=='string'||!id.trim()||files.has(id))throw Error('Invalid or duplicate receipt references. No changes.');files.add(id);}
   }
   return rows;
 }
-async function gasSaveTL074Rows(selection,snapshot,rows,stillSelected){
+function gasSelectedRowsMatch(a,b){
+  const sig=rows=>JSON.stringify(rows.map(r=>JSON.stringify([r.id,r.date,String(r.refInv||'').trim(),Number(r.amount),r.docNo||'',r.plate||'',r.vendor||'',r.desc||'',r.customer||'',r.distance??null,[...(r.receiptIds||[])].sort()])).sort());
+  return sig(a)===sig(b);
+}
+async function gasCommitSelectedRows(code,mid,selection,snapshot,rows,stillSelected){
   const conn=await db();
   return new Promise((resolve,reject)=>{
-    const trx=conn.transaction('kv','readwrite'), store=trx.objectStore('kv');
-    const read=store.get('db');let next, error;
-    trx.oncomplete=()=>resolve(next);
-    trx.onabort=()=>reject(error||trx.error||Error('Local save failed.'));
+    const trx=conn.transaction('kv','readwrite'), store=trx.objectStore('kv'), read=store.get('db');let error;
+    trx.oncomplete=resolve;
+    trx.onabort=()=>reject(error||trx.error||Error('Local save failed. No Push.'));
     read.onsuccess=()=>{
       try{
-        const data=read.result;
-        const profiles=data&&Array.isArray(data.employees)?data.employees.filter(e=>gasOwner(e)==='TL074'):[];
-        const emp=profiles.length===1?profiles[0]:null;
-        const m=emp&&emp.months&&emp.months[GAS_TL074_MONTH];
-        if(!stillSelected()||!emp||gasSelection(emp)!==selection||!m||JSON.stringify(m)!==snapshot)
-          throw Error('Local selection or saved month changed. Reopen Gasoline before retrying.');
-        if(!Array.isArray(m.entries)||m.entries.length)throw Error('Local month is not empty. Nothing overwritten.');
-        m.entries=rows.slice();next=m.entries;
-        store.put(data,'db');
+        const data=read.result, list=data&&Array.isArray(data.employees)?data.employees:[];
+        const owners=list.filter(e=>gasOwner(e)===code), emp=owners.length===1?owners[0]:null;
+        const m=emp&&emp.months&&emp.months[mid];
+        if(!stillSelected()||!emp||gasSelection(emp)!==selection||!m||JSON.stringify(m)!==snapshot||!Array.isArray(m.entries)||m.entries.length)throw Error('Local month or selection changed. Nothing overwritten.');
+        const ids=new Set(rows.map(r=>r.id)), files=new Set(rows.flatMap(r=>r.receiptIds||[]));
+        for(const e of list)for(const [key,other] of Object.entries(e.months||{})){
+          if(e===emp&&key===mid)continue;
+          if(activeEntries(other&&other.entries).some(r=>ids.has(r.id)||(Array.isArray(r.receiptIds)&&r.receiptIds.some(id=>files.has(id)))))throw Error('Selected rows or receipts overlap with active local records. Nothing overwritten.');
+        }
+        m.entries=rows.slice();store.put(data,'db');
       }catch(e){error=e;trx.abort();}
     };
   });
 }
-async function gasPullTL074Only(){
+async function gasPullSelectedOnly(){
   if(!_ready||_syncBusy||gasPullBusy||gasRepairBusy)return;
-  const emp=employees.find(e=>gasSelection(e)===activeSelection), m=cur, selection=activeSelection;
-  if(!emp||gasOwner(emp)!=='TL074'||employees.filter(e=>gasOwner(e)==='TL074').length!==1||
-     !m||m.archived||m.id!==GAS_TL074_MONTH||labelMonthKey(m)!=='2026-11'||!emp.months||emp.months[m.id]!==m){
-    syncStatus('\u0e40\u0e25\u0e37\u0e2d\u0e01 TL074 / November26 \u0e01\u0e48\u0e2d\u0e19 \u00b7 \u0e44\u0e21\u0e48\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01',false);return;
-  }
-  if(!Array.isArray(m.entries)||m.entries.length){syncStatus('TL074 / November26 is not empty. Nothing overwritten.',false);return;}
-  if(!gsReady()){syncStatus('Check Apps Script URL and sync token. Nothing saved.',false);return;}
-  const button=$('btnPullTL074Only'), snapshot=JSON.stringify(m), endpoint=String(profile.exportUrl);
+  const selection=activeSelection, emp=employees.find(e=>gasSelection(e)===selection), m=cur, code=gasOwner(emp), period=m&&labelMonthKey(m);
+  if(!gsReady()||!emp||!emp.id||gasInactive(code)||!m||m.archived||!period||!m.id||!emp.months||emp.months[m.id]!==m||employees.filter(e=>gasOwner(e)===code).length!==1){syncStatus('Select a verified employee and an open month, and check sync settings. No changes.',false);return;}
+  const mid=m.id, snapshot=JSON.stringify(m), endpoint=String(profile.exportUrl);
   const stillSelected=()=>activeSelection===selection&&cur===m&&String(profile.exportUrl)===endpoint&&JSON.stringify(m)===snapshot;
-  button.disabled=true;_syncBusy=true;
+  const btn=$('btnPullSelectedOnly');btn.disabled=true;gasPullBusy=true;
   try{
-    syncStatus('Checking Cloud: TL074 / November26 ...',false);
-    const payload=await jsonpSync({action:'gasmonthread',code:'TL074',empId:emp.id,mid:GAS_TL074_MONTH,t:Date.now()});
-    if(!stillSelected())throw Error('Selection changed. Nothing saved.');
-    const rows=gasTL074Rows(payload);
-    const summary=rows.map(r=>`${r.date} / ${r.refInv} / ${Number(r.amount).toFixed(2)}`).join('\n');
-    if(!confirm(`TL074 / November26: 4 \u0e23\u0e32\u0e22\u0e01\u0e32\u0e23 / 7,000.00 \u0e1a\u0e32\u0e17\n${summary}\n\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e25\u0e07\u0e40\u0e04\u0e23\u0e37\u0e48\u0e2d\u0e07\u0e19\u0e35\u0e49\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19? \u0e44\u0e21\u0e48 Push / \u0e44\u0e21\u0e48\u0e14\u0e36\u0e07\u0e44\u0e1f\u0e25\u0e4c\u0e43\u0e1a\u0e40\u0e2a\u0e23\u0e47\u0e08`)){
-      syncStatus('Cancelled. Nothing saved. No Push.',false);return;
+    syncStatus('Checking Cloud: '+code+' / '+m.label+' ...',false);
+    const response=await jsonpSync({action:'gasmonthread',code,empId:emp.id,mid,t:Date.now()});
+    if(!stillSelected())throw Error('Selection changed. No changes.');
+    const rows=gasReadSelectedRows(response,mid,period);
+    const total=rows.reduce((n,r)=>n+Math.round(Number(r.amount)*100),0)/100;
+    const summary=code+' / '+m.label+': '+rows.length+' rows / '+total.toFixed(2)+' THB';
+    if(!Array.isArray(m.entries)||m.entries.length){
+      const same=Array.isArray(m.entries)&&gasSelectedRowsMatch(activeEntries(m.entries),rows);
+      syncStatus(summary+(same?' - already matches Cloud. No changes.':' - device differs. Nothing overwritten.')+' No Push.',false);return;
     }
-    const saved=await gasSaveTL074Rows(selection,snapshot,rows,stillSelected);
-    if(stillSelected()){
-      m.entries=saved;
-      $('profileModal').classList.remove('open');
-      render();
-    }
-    syncStatus('TL074 / November26: 4 rows / 7,000.00 saved on this device. No Push.',false);
-  }catch(e){syncStatus((e&&e.message)||'Scoped pull failed. No Push.',false);}
-  finally{button.disabled=false;_syncBusy=false;}
+    if(!rows.length){syncStatus(summary+' - no rows to download. No Push.',false);return;}
+    if(!confirm(summary+'\n'+rows.slice(0,10).map(r=>r.date+' / '+String(r.refInv||'')+' / '+Number(r.amount).toFixed(2)).join('\n')+'\nSave rows to this device only? No Push. Receipt files are separate.'))return;
+    await gasCommitSelectedRows(code,mid,selection,snapshot,rows,stillSelected);
+    if(stillSelected()){m.entries=rows.slice();$('profileModal').classList.remove('open');render();}
+    syncStatus(summary+' - saved to this device. No Push.',false);
+  }catch(e){syncStatus(e.message||'Selected month download failed. No Push.',false);}
+  finally{btn.disabled=false;gasPullBusy=false;}
 }
+function gasSelectedCsv(code,label,rows){
+  const text=v=>{let s=String(v??'');if(/^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  return '\uFEFF'+[['Employee','Month','Date','Doc No.','Description','Car plate','Ref. Inv.','Customer','Vendor','Amount (THB)'].map(text).join(','),...rows.map(r=>[code,label,r.date,r.docNo,r.desc,r.plate||profile.plate,r.refInv,r.customer,r.vendor].map(text).concat(Number(r.amount).toFixed(2)).join(','))].join('\r\n');
+}
+function gasDownloadSelectedCsv(){
+  const emp=employees.find(e=>gasSelection(e)===activeSelection), m=cur, code=gasOwner(emp);
+  if(!_ready||gasPullBusy||gasRepairBusy||_syncBusy||!emp||!code||gasInactive(code)||!m||!emp.months||emp.months[m.id]!==m)return;
+  const rows=activeEntries(m.entries);
+  if(!rows.length||rows.some(r=>r.amount==null||r.amount===''||!Number.isFinite(Number(r.amount)))){toast('No valid rows to export.');return;}
+  const blob=new Blob([gasSelectedCsv(code,m.label,rows)],{type:'text/csv;charset=utf-8'}), url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=(code+'_'+m.label).replace(/[^a-zA-Z0-9_-]/g,'_')+'.csv';
+  document.body.appendChild(a);try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+}
+$('btnPullSelectedOnly').addEventListener('click',gasPullSelectedOnly);
+$('btnSelectedCsv').addEventListener('click',gasDownloadSelectedCsv);
 
-$('btnPullTL074Only').addEventListener('click',gasPullTL074Only);
 $('btnSyncNow').addEventListener('click',gsSyncNow);
 $('btnGasRepair').addEventListener('click',gasRepairDialog);
 $('btnPullNow').addEventListener('click',async()=>{const b=$('btnPullNow');b.disabled=true;try{await gsSyncPull(false);}finally{b.disabled=false;}});
