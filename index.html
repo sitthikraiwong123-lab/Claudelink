@@ -756,6 +756,7 @@ table.led tr.after-total-row-2 td{border-top-width:.13px!important;border-bottom
       <button class="btn btn-blue btn-sm" id="btnSyncNow" type="button">ส่งรายการใหม่ของเดือนที่เลือก</button>
 <button class="btn btn-out btn-sm" type="button" onclick="gasShowDuplicateReview()">แยกสถานะรายการอ้างอิงซ้ำ (ไม่ Push)</button>
 <textarea id="gasDupReviewResult" readonly hidden rows="8" aria-label="ผลตรวจรายการอ้างอิงซ้ำ" style="width:100%;margin-top:8px"></textarea>
+      <button class="btn btn-out btn-sm" id="btnPullTL074Only" type="button">ดึงเฉพาะ TL074 / November26 (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnPullNow" type="button">🔄 ดึงข้อมูลจากคลาวด์ (ไม่ Push)</button>
       <button class="btn btn-out btn-sm" id="btnReceiptPull" type="button">ดึงใบเสร็จเดือนที่เลือก</button>
       <button class="btn btn-out btn-sm" id="btnGasRepair" type="button">โหลดผลซ่อมเดิม</button>
@@ -2973,6 +2974,82 @@ async function gsSyncPush(silent,replace){
 
 
 
+// Scoped recovery for the audited TL074 month. Never call the global merge or POST.
+const GAS_TL074_MONTH = 'mw483eub03wv0l';
+function gasTL074Rows(payload){
+  const month=payload&&payload.month;
+  if(!payload||!payload.ok||payload.ownerProtocol!==GAS_PROTOCOL||!month||month.archived||
+     month.id!==GAS_TL074_MONTH||labelMonthKey(month)!=='2026-11'||!Array.isArray(month.entries)){
+    const reason=String((payload&&(payload.reason||payload.code))||'SCOPE_NOT_VERIFIED');
+    throw Error('Cloud rejected TL074 / November26 ['+(/^[A-Z0-9_]{1,60}$/.test(reason)?reason:'SCOPE_NOT_VERIFIED')+']');
+  }
+  const expected=new Map([['4978',['2026-11-03',2500]],['9328',['2026-11-18',2000]],['5269',['2026-11-25',1000]],['5301',['2026-11-27',1500]]]);
+  const rows=activeEntries(month.entries), ids=new Set();
+  if(rows.length!==expected.size)throw Error('Cloud does not match the audited 4 rows. Nothing saved.');
+  for(const row of rows){
+    const ref=String(row.refInv||'').trim(), match=expected.get(ref);
+    if(!match||row.date!==match[0]||Number(row.amount)!==match[1]||typeof row.id!=='string'||!row.id.trim()||ids.has(row.id)||
+       (row.receiptIds!=null&&(!Array.isArray(row.receiptIds)||row.receiptIds.some(id=>typeof id!=='string'||!id.trim()))))
+      throw Error('Cloud row differs from the audit. Nothing saved.');
+    expected.delete(ref);ids.add(row.id);
+  }
+  return rows;
+}
+async function gasSaveTL074Rows(selection,snapshot,rows,stillSelected){
+  const conn=await db();
+  return new Promise((resolve,reject)=>{
+    const trx=conn.transaction('kv','readwrite'), store=trx.objectStore('kv');
+    const read=store.get('db');let next, error;
+    trx.oncomplete=()=>resolve(next);
+    trx.onabort=()=>reject(error||trx.error||Error('Local save failed.'));
+    read.onsuccess=()=>{
+      try{
+        const data=read.result;
+        const profiles=data&&Array.isArray(data.employees)?data.employees.filter(e=>gasOwner(e)==='TL074'):[];
+        const emp=profiles.length===1?profiles[0]:null;
+        const m=emp&&emp.months&&emp.months[GAS_TL074_MONTH];
+        if(!stillSelected()||!emp||gasSelection(emp)!==selection||!m||JSON.stringify(m)!==snapshot)
+          throw Error('Local selection or saved month changed. Reopen Gasoline before retrying.');
+        if(!Array.isArray(m.entries)||m.entries.length)throw Error('Local month is not empty. Nothing overwritten.');
+        m.entries=rows.slice();next=m.entries;
+        store.put(data,'db');
+      }catch(e){error=e;trx.abort();}
+    };
+  });
+}
+async function gasPullTL074Only(){
+  if(!_ready||_syncBusy||gasPullBusy||gasRepairBusy)return;
+  const emp=employees.find(e=>gasSelection(e)===activeSelection), m=cur, selection=activeSelection;
+  if(!emp||gasOwner(emp)!=='TL074'||employees.filter(e=>gasOwner(e)==='TL074').length!==1||
+     !m||m.archived||m.id!==GAS_TL074_MONTH||labelMonthKey(m)!=='2026-11'||!emp.months||emp.months[m.id]!==m){
+    syncStatus('\u0e40\u0e25\u0e37\u0e2d\u0e01 TL074 / November26 \u0e01\u0e48\u0e2d\u0e19 \u00b7 \u0e44\u0e21\u0e48\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01',false);return;
+  }
+  if(!Array.isArray(m.entries)||m.entries.length){syncStatus('TL074 / November26 is not empty. Nothing overwritten.',false);return;}
+  if(!gsReady()){syncStatus('Check Apps Script URL and sync token. Nothing saved.',false);return;}
+  const button=$('btnPullTL074Only'), snapshot=JSON.stringify(m), endpoint=String(profile.exportUrl);
+  const stillSelected=()=>activeSelection===selection&&cur===m&&String(profile.exportUrl)===endpoint&&JSON.stringify(m)===snapshot;
+  button.disabled=true;_syncBusy=true;
+  try{
+    syncStatus('Checking Cloud: TL074 / November26 ...',false);
+    const payload=await jsonpSync({action:'gasmonthread',code:'TL074',empId:emp.id,mid:GAS_TL074_MONTH,t:Date.now()});
+    if(!stillSelected())throw Error('Selection changed. Nothing saved.');
+    const rows=gasTL074Rows(payload);
+    const summary=rows.map(r=>`${r.date} / ${r.refInv} / ${Number(r.amount).toFixed(2)}`).join('\n');
+    if(!confirm(`TL074 / November26: 4 \u0e23\u0e32\u0e22\u0e01\u0e32\u0e23 / 7,000.00 \u0e1a\u0e32\u0e17\n${summary}\n\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e25\u0e07\u0e40\u0e04\u0e23\u0e37\u0e48\u0e2d\u0e07\u0e19\u0e35\u0e49\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19? \u0e44\u0e21\u0e48 Push / \u0e44\u0e21\u0e48\u0e14\u0e36\u0e07\u0e44\u0e1f\u0e25\u0e4c\u0e43\u0e1a\u0e40\u0e2a\u0e23\u0e47\u0e08`)){
+      syncStatus('Cancelled. Nothing saved. No Push.',false);return;
+    }
+    const saved=await gasSaveTL074Rows(selection,snapshot,rows,stillSelected);
+    if(stillSelected()){
+      m.entries=saved;
+      $('profileModal').classList.remove('open');
+      render();
+    }
+    syncStatus('TL074 / November26: 4 rows / 7,000.00 saved on this device. No Push.',false);
+  }catch(e){syncStatus((e&&e.message)||'Scoped pull failed. No Push.',false);}
+  finally{button.disabled=false;_syncBusy=false;}
+}
+
+$('btnPullTL074Only').addEventListener('click',gasPullTL074Only);
 $('btnSyncNow').addEventListener('click',gsSyncNow);
 $('btnGasRepair').addEventListener('click',gasRepairDialog);
 $('btnPullNow').addEventListener('click',async()=>{const b=$('btnPullNow');b.disabled=true;try{await gsSyncPull(false);}finally{b.disabled=false;}});
