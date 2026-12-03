@@ -2773,54 +2773,66 @@ async function gasDownloadReceipts(emp,m,onlyEntry,onlyReceipt){
   return {loaded,waiting,ready,failed};
 }
 // Merge only attachment IDs for locally and remotely matching bills.
-function gasMergeReceiptLinks(local,remote){
-  const map=new Map(remote.map(r=>[r.id,r])), additions=[];
+// Accept only uniquely linked Cloud attachments for an exact local bill.
+function gasMergeReceiptLinks(local,remote,exists){
+  const counts=new Map(), map=new Map(), used=new Map();let blocked=0,added=0;
+  for(const rows of [local,remote])for(const r of rows){
+    if(!r||Number(r.deletedAt)>0)continue;
+    if(rows===local)used.set(r.id,(used.get(r.id)||0)+1);
+    else{if(map.has(r.id))map.set(r.id,null);else map.set(r.id,r);for(const id of Array.isArray(r.receiptIds)?r.receiptIds:[])counts.set(id,(counts.get(id)||0)+1);}
+  }
   const next=local.map(r=>{
     const c=r&&map.get(r.id);
-    if(!c||Number(r.deletedAt)>0||r.date!==c.date||String(r.refInv||'').trim()!==String(c.refInv||'').trim()||!String(r.refInv||'').trim()||Number(r.amount)!==Number(c.amount)||!Array.isArray(r.receiptIds||[]))return r;
-    const have=new Set(r.receiptIds||[]), add=(c.receiptIds||[]).filter(id=>!have.has(id));
-    if(!add.length)return r;
-    for(const id of add)additions.push({eid:r.id,id});
-    return {...r,receiptIds:[...have,...add]};
+    const ref=String(r&&r.refInv||'').trim();
+    if(!c||typeof r.id!=='string'||!r.id||used.get(r.id)!==1||Number(r.deletedAt)>0||r.date!==c.date||!ref||ref!==String(c.refInv||'').trim()||!Number.isFinite(Number(r.amount))||Number(r.amount)!==Number(c.amount)||!Array.isArray(r.receiptIds||[])||!Array.isArray(c.receiptIds))return r;
+    const have=new Set(r.receiptIds||[]), additions=[];
+    for(const id of c.receiptIds){
+      if(have.has(id))continue;
+      if(typeof id!=='string'||!id.trim()||counts.get(id)!==1||exists(id)){blocked++;continue;}
+      have.add(id);additions.push(id);added++;
+    }
+    return additions.length?{...r,receiptIds:[...(r.receiptIds||[]),...additions]}:r;
   });
-  return {next,additions};
+  return {next,added,blocked};
 }
 async function gasRefreshReceiptLinks(emp,m){
   const selection=activeSelection,code=gasOwner(emp),mid=m.id,period=labelMonthKey(m),snapshot=JSON.stringify(m),endpoint=String(profile.exportUrl),token=syncToken_();
-  if(!period||m.archived||!emp.months||emp.months[mid]!==m||employees.filter(e=>gasOwner(e)===code).length!==1)return;
+  if(!period||m.archived||!emp.months||emp.months[mid]!==m||employees.filter(e=>gasOwner(e)===code).length!==1)throw Error('LOCAL_SCOPE');
   const still=()=>activeSelection===selection&&cur===m&&String(profile.exportUrl)===endpoint&&syncToken_()===token&&JSON.stringify(m)===snapshot;
-  const remote=gasReadSelectedRows(await jsonpSync({action:'gasmonthread',code,empId:emp.id,mid,t:Date.now()}),mid,period);
-  if(!still())throw Error('Selection changed');
-  const plan=gasMergeReceiptLinks(m.entries||[],remote);
-  if(!plan.additions.length)return;
+  const response=await jsonpSync({action:'gasmonthread',code,empId:emp.id,mid,t:Date.now()});
+  const cloud=response&&response.month;
+  if(!still())throw Error('SELECTION_CHANGED');
+  if(!response||!response.ok||response.ownerProtocol!==GAS_PROTOCOL||!cloud||cloud.id!==mid||cloud.archived||labelMonthKey(cloud)!==period||!Array.isArray(cloud.entries))throw Error(gasReceiptSyncCode(response&&(response.reason||response.code)));
   const conn=await db();
-  await new Promise((ok,fail)=>{
-    const trx=conn.transaction('kv','readwrite'), store=trx.objectStore('kv'), read=store.get('db');let error;
-    trx.oncomplete=ok;trx.onabort=()=>fail(error||trx.error||Error('Local save failed'));
+  const plan=await new Promise((ok,fail)=>{
+    const trx=conn.transaction('kv','readwrite'), store=trx.objectStore('kv'), read=store.get('db');let error,result;
+    trx.oncomplete=()=>ok(result);trx.onabort=()=>fail(error||trx.error||Error('LOCAL_SAVE_FAILED'));
     read.onsuccess=()=>{
       try{
         const data=read.result,list=data&&Array.isArray(data.employees)?data.employees:[], owners=list.filter(e=>gasOwner(e)===code), saved=owners.length===1&&owners[0].months&&owners[0].months[mid];
-        if(!still()||!saved||gasSelection(owners[0])!==selection||JSON.stringify(saved)!==snapshot)throw Error('Local month changed');
-        for(const ref of plan.additions)if(gasReceiptRefs(list,ref.id).length)throw Error('Receipt ownership conflict');
-        saved.entries=plan.next;store.put(data,'db');
+        if(!still()||!saved||gasSelection(owners[0])!==selection||JSON.stringify(saved)!==snapshot)throw Error('LOCAL_MONTH_CHANGED');
+        const remote=cloud.entries.filter(r=>r&&String(r.date||'').slice(0,7)===period);
+        result=gasMergeReceiptLinks(saved.entries||[],remote,id=>gasReceiptRefs(list,id).length>0);
+        if(result.added){saved.entries=result.next;store.put(data,'db');}
       }catch(e){error=e;trx.abort();}
     };
   });
-  if(!still())throw Error('Selection changed; reopen the selected month');
-  m.entries=plan.next;render();
+  if(!still())throw Error('SELECTION_CHANGED');
+  if(plan.added){m.entries=plan.next;render();}
+  return plan;
 }
-
 async function gasReceiptButton(){
   if(gasPullBusy||gasRepairBusy||_syncBusy||!gsReady())return;
   const emp=employees.find(e=>gasSelection(e)===activeSelection),m=cur;
   if(!emp||!m)return;
   gasPullBusy=true;$('btnReceiptPull').disabled=true;
   try{
-    let linkWarning=false;
-    try{await gasRefreshReceiptLinks(emp,m);}catch(_){linkWarning=true;}
+    let linkWarning='', links={added:0,blocked:0};
+    try{links=await gasRefreshReceiptLinks(emp,m);}catch(err){linkWarning=gasReceiptSyncCode(err&&err.message);}
     if(cur!==m||activeSelection!==gasSelection(emp))return;
     const r=await gasDownloadReceipts(emp,m);
-    if(linkWarning)r.failed.unshift("Could not refresh Cloud receipt references");
+    if(linkWarning)r.failed.unshift('Cloud links: '+linkWarning);
+    if(links.blocked)r.failed.unshift('Skipped conflicting receipt links: '+links.blocked);
     syncStatus('ใบเสร็จ '+gasOwner(emp)+' / '+m.label+': ดึงแล้ว '+r.loaded+' · ในเครื่อง '+r.ready+' · รอตรวจ '+r.waiting+(r.failed.length?' · '+r.failed.slice(0,6).join(', '):'')+' · ไม่ Push',false);
     if(cur===m&&$('previewCard').style.display!=='none')$('previewCard').style.display='none';
   }finally{gasPullBusy=false;$('btnReceiptPull').disabled=false;}
